@@ -35,3 +35,47 @@ test('poison keeps its line, and turning it to venom adds none', t => {
   assert.equal(p.isVenomed(), true);
   assert.deepEqual(lines, ['You have been poisoned!']);
 });
+
+// Our custom content poisons monsters too (a Royal Sickle swing), and a monster never
+// chats, so the player who landed it hears the result in their own chatbox.
+function monster(t) {
+  let severity = 0, venomed = false;
+  const definition = { getName: () => 'Rotten maggot', isPoisonImmune: () => false, isVenomImmune: () => false };
+  const entity = {
+    isPlayer: () => false, isNpc: () => true, getAsNpc: () => entity, getCurrentDefinition: () => definition,
+    isVenomed: () => venomed, isPoisoned: () => severity > 0, getPoisonDamage: () => severity,
+    setPoisonDamage: n => severity = n, setVenomed: b => venomed = b,
+    sendMessage: (m) => { throw new Error(`a monster must not chat ${m}`); },
+  };
+  t.mock.method(TaskManager, 'submit', () => undefined);
+  return entity;
+}
+
+test('a poison weapon tells its player which monster it poisoned, and venom says so', t => {
+  const { p, lines } = player(t);
+  const npc = monster(t);
+  const sickle = { getDefinition: () => ({ getName: () => 'Royal Sickle' }) };
+  CombatFactory.poisonEntity(npc, 30, 1, sickle, p);
+  assert.deepEqual(lines, ['You have poisoned Rotten maggot with a Royal Sickle!']);
+  CombatFactory.poisonEntity(npc, 6, 2, undefined, p);
+  assert.deepEqual(lines, [
+    'You have poisoned Rotten maggot with a Royal Sickle!',
+    'You have poisoned Rotten maggot with venom!',
+  ]);
+  // A poison no stronger than the current one takes nothing, so it says nothing.
+  CombatFactory.poisonEntity(npc, 30, 1, sickle, p);
+  assert.equal(lines.length, 2);
+});
+
+test('poisoning another player names them in the attacker chatbox too', t => {
+  const { p, lines } = player(t);
+  const victim = player(t);
+  victim.p.setUsername('Squelchin');
+  const sickle = { getDefinition: () => ({ getName: () => 'Royal Sickle' }) };
+  CombatFactory.poisonEntity(victim.p, 30, 1, sickle, p);
+  assert.deepEqual(lines, ['You have poisoned Squelchin with a Royal Sickle!']);
+  assert.deepEqual(victim.lines, ['You have been poisoned!', 'You have been poisoned by a Royal Sickle!']);
+  CombatFactory.poisonEntity(victim.p, 6, 2, undefined, p);
+  assert.equal(lines[lines.length - 1], 'You have poisoned Squelchin with venom!');
+  assert.equal(victim.lines.length, 2);
+});

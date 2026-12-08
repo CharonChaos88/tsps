@@ -1240,7 +1240,8 @@ export class CombatFactory {
                         target,
                         poisonSeverity,
                         poisonType === PoisonType.VENOM ? 2 : 1,
-                        poisonSource
+                        poisonSource,
+                        playerAttacker
                     );
                     // Fumus' Vow (Ruinous Powers): the poison's first hit lands at once, a fifth of its severity, when
                     // the poison took (Wiki: also on a re-poison over a lower severity).
@@ -1390,8 +1391,8 @@ export class CombatFactory {
             other != null && other.getHitpoints() > 0 && registered(other));
     }
 
-    /** Whether the poison took: started, or raised over a weaker one (venom always replaces). False for every refusal and for a poison no stronger than the current. `poisonSource` is the item the poison rode on, used for the chat line that names it. */
-    public static poisonEntity(entity: Mobile, poisonSeverity: number, poisonOrbType: number = 1, poisonSource?: Item): boolean {
+    /** Whether the poison took: started, or raised over a weaker one (venom always replaces). False for every refusal and for a poison no stronger than the current. `poisonSource` is the item the poison rode on and `attacker` who applied it, both used for the chat lines. */
+    public static poisonEntity(entity: Mobile, poisonSeverity: number, poisonOrbType: number = 1, poisonSource?: Item, attacker?: Mobile): boolean {
         if (poisonSeverity <= 0) {
             return false;
         }
@@ -1454,6 +1455,19 @@ export class CombatFactory {
         // A poison weapon says which one took (our custom content's own line; live stays silent on a re-poison).
         if (raised && !isVenom && poisonSource && entity.isPlayer()) {
             (entity as Player).sendMessage(`You have been poisoned by a ${poisonSource.getDefinition().getName()}!`);
+        }
+        // The player who landed the poison hears it in their own chatbox, whichever
+        // kind of target took it: a monster never chats, and a second player reads
+        // both chatboxes.
+        if (raised && attacker?.isPlayer()) {
+            const name = entity.isNpc()
+                ? entity.getAsNpc().getCurrentDefinition().getName()
+                : entity.getAsPlayer().getUsername();
+            attacker.getAsPlayer().sendMessage(isVenom
+                ? `You have poisoned ${name} with venom!`
+                : poisonSource
+                    ? `You have poisoned ${name} with a ${poisonSource.getDefinition().getName()}!`
+                    : `You have poisoned ${name}!`);
         }
         return raised;
     }

@@ -852,7 +852,7 @@ varp `league_relic_effect_toggle_1` with the recorded "Relic - ..." lines (237/0
 | 4 | Butler's Bell | done but for the bell's Check (its line is in no source): Ring summons the Demon butler beside its owner (not in an instance; in view, he asks to be spoken to), one job of the cache's butlers_bell_actions at its rate a minute or half that processed, rolled on the Wiki's weighted tables, reckoned from the clock (offline too), 10 XP a processed item in the row's skill; Talk-to and Collect as the Wiki transcript, the collection shown on 954. Ours, unsourced: the job menu (the cache's nouns), where he stands and when he leaves, the collection banked, and the stop at the change's collection (his work stops until a new job is assigned — nothing accrues while the player is away or re-talks, offline too; a request left half-done leaves the old job running, as live); the new-job flow itself (apology, collection, conversation ended; the player re-talks for the new job) is the live transcript's (`league-butlers-bell.json` `_ours`) |
 | 5 | Nature's Accord | partial: noted yields, undying crops, kept seeds, the Fairy mushroom (its real fairy ring dials and spirit tree menu, as Fairy's Flight), Tree Gnome Village on unlock, no Farming level to plant, make a seedling or a scarecrow (`farming:level-rules`); not the spirit tree count or the Tithe Farm's seeds |
 | 5 | Larcenist | partial: sure pickpockets, tenfold pouches and noted loot, repeats, stalls that stay stocked and guards that never catch you (`thieving:stall-watch`); a repeating pickpocket follows the NPC as it wanders (1104-1106: the player steps with it, no clicks, an attempt every 2 ticks until a click or the pouch limit); not the Varlamore house valuables: house thieving (stealing valuables) is not on the server, a minigame of its own |
-| 5 | Soul Harvest | partial: shards from bones, ashes (our 0.8 x XP; the Wiki gives none), crops and health checks (`farming:check-health`), bound as pure essence, at the Ourania Altar and for combination runes too, and as dark essence fragments at Kourend's Blood Altar (`runecrafting:essence`), and sacrificed at the Teomat's libation bowl (550 Prayer XP a 100, no wine; the pace and lines are ours); not the minigame altars |
+| 5 | Soul Harvest | partial: shards from bones, ashes (our 0.8 x XP; the Wiki gives none), crops and health checks (`farming:check-health`), bound as pure essence, at the Ourania Altar and for combination runes too, and as dark essence fragments at Kourend's Blood Altar (`runecrafting:essence`), not sacrificed at the Teomat's libation bowl; not the minigame altars |
 | 6 | Grimoire | done (every prayer as well) |
 | 6 | Eternal Sustenance | done |
 | 6 | Culling Spree | partial: the three-task choice, one a boss from the unlocked areas with Like a Boss, and a typed count of 5-200 (`slayer:task-offer`, a chatbox menu: no Leagues VI recording has a Culling Spree holder, and the cache's slayer_task_choice (236) is now Mortimer's, reading his rows), free perks, elite clues per superior, a 50% second superior (`slayer:superior-again`), the Slayer helmet (i)'s boosts and protection unworn (`slayer:helmet`); not the helmet uses that read the worn item (Nex's gas, the equipment screen) |
@@ -864,7 +864,7 @@ varp `league_relic_effect_toggle_1` with the recorded "Relic - ..." lines (237/0
 
 ### Not in this cache
 
-The Guardian horn, the Sage's greaves and the Crystal of memories are copies of cache items
+No unit, and the data says so: the Guardian horn, the Sage's greaves and the Crystal of memories are copies of cache items
 this cache has renamed (data/custom-items.json).
 
 **Crystal of memories** (Trailblazer Reloaded's tier 3 passive, `CrystalOfMemories.LeagueRelics.js`, custom item 50006
@@ -964,8 +964,8 @@ These relics have their effects (`leaguerelics/*.LeagueRelics.js`, numbers in th
   shots kept (`ranged:ammo-saving`, so an Ava's device recovers its share of the rest, the
   Wiki's 98%), the same 90% for a ranged weapon's charge (`combat:consume-charge` while the
   player's combat method is ranged: the crystal bow, venator bow, blowpipe scales and
-  chinchompas), and enchanted bolts' chance x2 (`combat:bolt-proc-chance`). Not done: a bow of
-  Faerdhinen's charges, which this server does not model.
+  chinchompas), and enchanted bolts' chance x2 (`combat:bolt-proc-chance`). The Bow of Faerdhinen's charge goes through the same
+  question (it is a crystal weapon).
 - **Brawler's Resolve** (tier 4): melee speed halved the same way, melee accuracy x1.5, every
   defence x1.5 (the melee defence modifier, whose effective level the ranged roll shares too, and
   the magic one), a landed melee hit has a 10% chance to deal double damage
@@ -1233,8 +1233,8 @@ Animal Wrangler's Hunter and cooking ones) do not.
   requirement, the Wiki says only "based on" it) and six rolls in all on its normal monster's table (the Wiki's "six rolls", a kill total: what the superior's own table already rolls counts, three for a superior whose page says rolls=3, so the relic adds 3 there and 5 elsewhere);
   a quarter spawn bloodthirsty (a message of ours says so): nine rolls in all, a clue scroll for sure when
   its table has one (the rarest the player can take now, by its chance), three times the unique chance and a roll on the bloodthirsty
-  table (Wiki, Bloodthirsty Nechryarch). Not here: the expeditious bracelet (not in this server);
-  the variants' stronger stats, names and icon (no NPCs of their own in this cache).
+  table (Wiki, Bloodthirsty Nechryarch). The expeditious bracelet and the bracelet of slaughter (`slayer:bracelet`) are covered.
+  Not here: the variants' stronger stats, names and icon (no NPCs of their own in this cache).
 - **Slayer Master** (Raging Echoes tier 5): every Slayer monster counts as on task
   (`slayer:always-on-task`; a monster some task counts, not one only a boss task gives): its Slayer
   XP, its superior (with Bigger and Badder), the slayer helmet's bonus and every "on task" check,
@@ -1475,7 +1475,9 @@ Tier 1 counts once the character chose its first relic.
   sets `freeTasks` 0 and x5 the points; every master's, Mortimer's and Krystilia's included, the
   Wiki naming none) and `slayer:superior-spawn { player, npc, unlocked, chance }` on a task kill
   (the league unlocks Bigger and Badder and makes the chance 1 in 50; the Slayer rewards'
-  toggle-off still holds; a better chance from elsewhere stands).
+  toggle-off still holds; a better chance from elsewhere stands). Trailblazer Reloaded only: a character that bought Bigger and Badder
+  before the tier is refunded 150 points once, at login or on the unlock (`league:bigger-and-badder-refunded`;
+  Wiki: "If already purchased, 150 slayer reward points are refunded"; the message is ours). The check settles at the first login or unlock with the passive on, so buying it after the tier pays nothing. This cache sells it for 50 points (Wiki, Slayer Rewards: cut from 150 on 27 August 2025), so a purchase before the tier still nets 100.
 - **Scroll boxes** (tier 1): ClueCapacity asks `treasure-trails:scroll-boxes { player, unlocked,
   capacity }` and the league answers unlocked with no limit, so every clue drops as a stackable
   box (the Wiki says stackable; live Leagues had no cap) before X Marks the Spot.
@@ -1525,12 +1527,10 @@ progress in `league:mastery-progress`.
   judged on `onNpcDeath` by the NPC's name, combat level or Slayer level. As captured
   (227/00075) a point flips its `league_combat_mastery_point_unlock_N` varbit (11585-11594),
   raises `points_earned` (11584) and `points_to_spend` (11583) and shows the green game message.
-  The [Echo encounters](../../docs/echo-bosses.md) are available. The three Raging Echoes mastery
-  challenges for distinct Echo kills are still marked `_missing` and only available through
-  `::mastery point`: those encounters, orbs and kill credit are Demonic Pacts only (league 6), and
-  Raging Echoes' own (its equipment, its stats before the 23 April 2026 changes and Echo Sol
-  Heredit; Wiki Raging_Echoes_League/Echo_bosses_and_echo_equipment) are not made. Live gives each
-  point with its unique-Echo task (rsprox 89 t5351, 95 t11114, 1754 t5637: 1, 2 and 3 unique).
+  The [Echo encounters](../../docs/echo-bosses.md) publish committed distinct-boss progress;
+  Raging Echoes earns those three mastery points from it, with saved-state catch-up at login.
+  Live gives each point with its unique-Echo task (rsprox 89 t5351, 95 t11114, 1754 t5637: 1, 2 and 3 unique).
+  Sol Heredit's Echo and league-specific encounter stats/models remain unimplemented.
 - **The interface, as captured.** The league side panel's mastery button (656:32) opens
   `league_combat_mastery` (311) as the main modal with `if_setevents` on its clickzones (311:36,
   0-18), menu frame (311:78, 10-18) and style tabs (311:73, 0-26), then runs 3186 on the panel's
@@ -1705,9 +1705,16 @@ and `league:pact-effect` { player, effect } (an effect varbit's gameval name -> 
   `Common.effect(player, varbit)`, so what a pact gives is the node values the client also shows.
   Shared within the plugin: Regenerate (General: `magic:spell-cost`/`magic:rune-saving`/
   `magic:cast-committed` for runes, `ranged:ammo-saving` per shot, `combat:consume-charge`) emits
-  `league:pact-regenerated` { player, kind rune | ammo | charge, itemId, amount, combat, target?,
-  special? }, which the element pacts (Magic), the staff-charge rune pacts (Magic) and the regen
-  echo (Ranged) hear; every pact heal goes through `league:pact-heal` { player, amount } (General,
+  `league:pact-regenerated` { player, kind rune | ammo | charge, itemId, weaponId?, amount, combat,
+  target?, special? }, which the element pacts (Magic), the staff-charge rune pacts (Magic) and the regen
+  echo (Ranged) hear. The ranged echo accepts regenerated ammo and charges from the currently
+  equipped, registered ranged weapon identified by `weaponId`; melee/magic charges and stale
+  item IDs cannot trigger it. It rolls once per Regenerate event, even when more than one copy
+  is returned, and retains the NPC-only, ordinary-attack and pact/profile restrictions. The
+  actual Bowfa charge owner has a producer regression, alongside registered-weapon contract
+  cases in `league-pacts-ranged.test.cjs`; Wiki [Demonic Pacts](https://oldschool.runescape.wiki/w/Demonic_Pacts_League/Demonic_Pacts)
+  (the 23 April 2026 change explicitly includes crystal/corrupted bow Regenerate).
+  Every pact heal goes through `league:pact-heal` { player, amount } (General,
   overhealing up to `talent_overhealing_via_talents`); a Ranged echo is Ranged's, also fired by
   the two-handed melee pact over `league:pact-ranged-echo` { player, target, source }. Each small
   damage node's "+10% accuracy in all combat styles" is applied by its own style's unit (7 Magic,
@@ -1738,7 +1745,9 @@ and `league:pact-effect` { player, effect } (an effect varbit's gameval name -> 
   at Strength 1); the fire burn is
   Burning claws' burn, and the fire spell's bounce (its projectile from the target to up to two
   targets within 3 tiles, 2 ticks: rsprox 4086 t4164-4167) rolls its own accuracy and damage and does not
-  bounce again; a Regenerate proc saves the whole cast's runes; the crossbow pact's
+  bounce again or launch a quadrant/Twinflame second spell. The original quadrant cast's two hits
+  each bounce; its bounces use engine height 31 for the recorded wire height 124. Target selection
+  keeps local-list order (live's selection policy is unrecorded); a Regenerate proc saves the whole cast's runes; the crossbow pact's
   echo chance is a roll of its own; the two-handed melee echo rolls only on an accurate, damaging
   hit (the text's "when hitting") and takes the crossbow echo pact's chance, as it counts as a
   bow, crossbow and thrown attack; chinchompas (category 7) count as thrown weapons; a pact
@@ -1924,8 +1933,8 @@ item rewards.
 starts with what live's holds at its first login (237/01098, in slot order): the Lumbridge kit
 (bronze axe, pickaxe, dagger and sword, tinderbox, small fishing net, shrimps, wooden shield,
 shortbow and 25 bronze arrows, 25 air, 15 mind, 6 water, 4 earth and 2 body runes, a bucket, a pot,
-bread) and a Dramen staff, nothing worn. Account gives it once, as the character joins: this world
-runs no Tutorial Island (world.json turns its plugin off), whose leaving is the only other kit. The
+bread) and a Dramen staff, nothing worn. Account gives it once, as the character joins: a league
+character does no Tutorial Island (its profile has the league's onboarding instead), whose leaving is the only other kit. The
 Wiki has the Leagues Tutor hand out the Dramen staff (with a spade, an impling jar and two strange
 devices); with no Leagues Tutor here, the staff comes with the kit, as the recording shows it held.
 The other leagues have no recorded kit, so none.
@@ -2055,6 +2064,31 @@ is `select_button` 512:84 and the unlock `confirm_button` 512:62 (rev 227's echo
 `Tasks.LeagueMode.js` with its units in `plugins/modes/leaguetasks/`: the catalog of each league's
 tasks, the triggers that award them and the cache's task list interface. A completed task is a key
 of LeaguePoints' `league:tasks` (id -> points); the task's points are its tier's.
+
+
+**Demonic Pacts task receipts (#7455).**
+
+The [task requirements](https://oldschool.runescape.wiki/w/Demonic_Pacts_League/Tasks)
+allow both a Jaguar and Jaguar warrior for the no-damage task. Only positive resolved damage
+to any player disqualifies that individual NPC; a missed/zero hit does not. Hotfoot reports
+actual cooked fish received in the inventory, bank or open Knapsack, including Endless Harvest's extra fish,
+to the generic product counter (so 100 Swordfish completes that task). Rejected output does
+not count; partial Knapsack acceptance counts only the accepted output, and raw fish stored before
+Hotfoot processes the remainder do not count as cooking. The receipt identifies automatic cooking and does not invent a fire/range location.
+This follows [Hotfoot's automatic cooking](https://oldschool.runescape.wiki/w/Hotfoot_(Demonic_Pacts_League))
+and the existing product task contract; no retail capture of the 100-fish completion is claimed.
+
+A `chop-logs` task checks Woodcutting's actual tree tile, rather than the adjacent player's tile.
+This repairs boundary credit within existing places. The Tlati Rainforest place still consists
+of the Wiki hardwood location lines with their existing three-tile padding: it is not a verified
+outline of the whole rainforest, so the wider “any tree” report remains open. No broader polygon
+has been inferred from the [Tlati Rainforest map pin](https://oldschool.runescape.wiki/w/Tlati_Rainforest).
+
+`server/tests/league-task-deeds.test.cjs` covers real resolved hits/deaths, Fishing delivery with
+storage/profile/count controls, both sides of a Woodcutting tree boundary, and the real startup
+Ent task creating a flower followed by a native movement step and area processing. The latter
+credits the existing Ent trail task; no Ent timing or route change was needed. These are native
+producer checks, not a rendered-client or retail playthrough of all four reports.
 
 - **The catalog** is `data/league-tasks.json`, **generated** by `scripts/generate-league-tasks.ts`
   (`yarn generate:league-tasks [--from <dir>] [--save <dir>] [--check]`) from the Wiki's
@@ -2199,7 +2233,9 @@ of LeaguePoints' `league:tasks` (id -> points); the task's points are its tier's
   objects?, options?, distance }`, an NPC or loc of one of the names, or a loc offering one of the
   options (an altar's `Pray-at`; "near an altar" takes `Pray-at` and `Pray`, so a god statue,
   shrine or statuette with Pray counts too, ours), within `distance` tiles of the player (Chebyshev, to the nearest
-  tile of its footprint, same plane and instance). The Demonic Pacts tasks the generator could not
+  tile of its footprint, same plane and instance), `outside { rects, z? }` (not in those boxes) and
+  `inside { rects, z? }` (only in them: Leagues V's "Drink a beer in the Longhall", the Wiki's table pins
+  3077-3080, 3439-3443; the hall's walls, 3075-3082 x 3436-3445, from the server's wall clipping: ours). The Demonic Pacts tasks the generator could not
   word-map are in the overlay (issue 6108). The distances are fitted to rsprox.net recording 1098
   (rev 237, Leagues VI), the only one that completes them; the Wiki gives none:
   - "Cry near a child" (Cry, slot 16): cried 2 tiles from a child at tick 14398, the task at 14399; distance 2.
@@ -2477,6 +2513,23 @@ of LeaguePoints' `league:tasks` (id -> points); the task's points are its tier's
   CKQ; the two named voyages are `charter-ships:arrived` by `fromPort` and `toPort`; Molch Island
   is the Boaty's `lake-molch:travelled` { player, dock }; a polar kebbit is `hunter:success` by its
   `creature` (tracking names no NPC); the red salamander is an ordinary `hunt`.
+- **Forthos Dungeon's temple key** (Demonic Pacts "Obtain the Temple Key"; `ForthosTempleKey` plugin): Olbertus'
+  transcript trades the temple coin for five unnoted dragonstones (and gives it again when it is lost);
+  the coin used on the closed Stone Relief opens it for good and Travel crosses it; bones used on the
+  Sacred Bone Burner count 1 point (baby, regular), 2 (lava) or 3 (superior), 3x Prayer experience from
+  100 points, and the 200th puts a temple key on the ground for that player (`forthos:temple-key-taken`
+  when taken, which Brother Aimeri's "received a temple key" check reads). Wiki only, no recording: the
+  Shaeded Beast fight branch (curses the Altar of the Sun, faith from 1), the lever and the burner gate
+  are not here, so faith starts at the dragonstone trade's 100.
+  Relief Travel lands at (1810, 9954) inside the chamber and the Passage returns to (1810, 9960);
+  these reachable tiles are inferred from the cache map, not a recording. Only draconic bones gain
+  faith, with the message for the resulting tier; Zealot's robes cannot spare the offering. Moving
+  away ends the offering loop. A transferred key counts after either Take or Telekinetic Grab;
+  Brother Aimeri returns a previously received key only when none is carried or banked and there is
+  inventory space. A key never picked up can still despawn without unlocking reclaim. Remaining
+  gaps: the key does not yet unlock the Temple Doors, ashes are not offered, and relief Operate/Inspect
+  are not implemented. Native tests cover the packet-routed chamber journey, offering and relocation,
+  actual Aimeri transcript, and the Telekinetic Grab transfer; no rendered client check is claimed.
 - **Lumbridge and Varrock deeds for Raging Echoes** (overlay): "Ask for a Quest from Bob" credits continuing
   the player's "Give me a quest!" line; "Upset the homeless" credits continuing "Sorry, you'll have to
   earn it yourself, just like I did." or "I haven't got any.". Both complete as the NPC's reply appears,
@@ -2488,6 +2541,12 @@ of LeaguePoints' `league:tasks` (id -> points); the task's points are its tier's
   bought for the Wiki's 0.5, 1, 2, 4, 8 or 16 million coins and sends `emblem-trader:artefact-sold`
   { player, itemId, price }. Ours: the Wiki's Bounty Hunter world requirement is not checked; it
   has no chisel-to-ether yet.
+- **Atlas re-training** (Trailblazer Reloaded): the 25,000-coin replay payment emits
+  `league:complete-task` after taking the coins, before starting the existing workout. Post-quest
+  Talk-to uses the canonical Atlas transcript page (including its coin conditions and repeated-workout
+  Yes branches); the unfinished quest retains the Below Ice Mountain transcript. Native packet regressions
+  cover one, two and three earlier sessions, with insufficient and exact payment. No generated dialogue
+  data is changed; the Wiki transcript supplies the replay, with no recording of that payment.
 - **Farming contracts** (overlay): `farming:contract-completed` { player, completed }, sent when
   Guildmaster Jane takes a finished contract; the tasks ask `completed` to be at least 1, 10 or 50.
 - **Crafting deeds** (overlay): Ancient essence sums `mining:success` `amount` (0 when the ore was
@@ -2498,6 +2557,8 @@ of LeaguePoints' `league:tasks` (id -> points); the task's points are its tier's
   hitpoints) - and completing it emits `tzhaar-ket-rak:challenge-completed` number 8.
 - **Awakened Whisperer** (overlay): the Whispered combat achievement; an awakener's orb at the Odd
   Figure now starts the awakened fight.
+- **Awakened Leviathan** (overlay): the Leviathan Sleeper combat achievement; an awakener's orb at his
+  handholds now starts the awakened fight.
 - **Awakened Duke Sucellus** (overlay): the Duke Sucellus Sleeper combat achievement; an awakener's orb at
   the asylum gate now starts the awakened fight.
 - **Bone statuette** (overlay): a blessed bone statuette found while stealing valuables.
@@ -2520,6 +2581,7 @@ of LeaguePoints' `league:tasks` (id -> points); the task's points are its tier's
 - **Leagues II overlay** (type 2): 187 tasks whose name and description match a Leagues IV-VI task reuse its trigger (same events, same kinds); the rest of the type 2 list still has none.
 - **Leagues II overlay, by name** (type 2): 19 more tasks whose Wiki name matches a Leagues IV-VI task (different description wording: rooftop laps, Zenyte jewellery, Teleport crystal, Elven chest...) take its trigger.
 - **Leagues II areas**: `league-areas.json` entry `"2"`: the nine areas of the Wiki's Trailblazer League (2020) Areas page (Misthalin and Karamja to start, three picks at 60/140/300 tasks), on Trailblazer Reloaded's map squares without Kourend. A type 2 character is now bounced out of locked areas, and `league:area-at` answers for it (so area-bound overlay triggers work). Not done: the Wiki's per-area automatic quest completions and the Karamja starter house in Brimhaven.
+- **Gorak gem** (overlay): `gorak:gem-dropped` { player } from `npcs/Goraks`, after an exported gem-table result survives the normal kill filters. Both Gorak IDs use Full until a saved Gorak Plane kill, then Gems unless the killer has the engine's uninterruptible teleport/agility hold. The first Plane kill itself uses Full. The Plane's own map square is General in Demonic Pacts; neighboring locked GWD areas remain locked. Wiki: [Gorak](https://oldschool.runescape.wiki/w/Gorak), [General](https://oldschool.runescape.wiki/w/Demonic_Pacts_League/Areas/General). Native PendingHit/NPCDeath regressions cover both tables, saving/reload, a teleport hold, actual assisted Ironman filtering and the region boundary. Other uninterruptible actions such as the Wiki's kitten interaction are not modeled by this engine hold; no rendered gameplay proof is claimed.
 - **Memories of Seren** (overlay): all four memoriam crystals added to the Memoriam Device; the Fragment of
   Seren killed in the device's rematch.
 - **Blast mine** (overlay): runite ore collected from the operator at the blast mine (`areas/BlastMine`).
@@ -2543,8 +2605,8 @@ of LeaguePoints' `league:tasks` (id -> points); the task's points are its tier's
   nest; a Penguin Agility Course lap (the four sections in order).
 - **Chasm and bandits** (overlay): a recorded lift ride ending on the Chasm of Fire's third level
   (`areas/ChasmOfFireLifts`); a desert bandit shouting at a Saradomin or Zamorak item (`npcs/BanditInsults`).
-  "Get a Gem from a Gorak" stays unmapped: the drop dumper reads the page's `dropversion = Gems,Full` as one
-  version and emits no table (fix belongs in osrsreboxed-db).
+  Gorak's parser prerequisite now resolves bare alternative versions and uniform version headers;
+  its exported Full/Gems tables include the hard clue, long/curved bones and conditional location rows.
 - **Fishing Guild, own spirit trees, Inferior Demonbane** (overlay): coming in through the guild door
   (`fishing-guild:entered`, from `Guild.Fishing` as the player crosses; rsprox 1149 tick 9188, refusal box rsprox
   1001592 t22789); a trip from one grown spirit tree (or the player's house tree) to another; any kill whose
@@ -2907,8 +2969,7 @@ of LeaguePoints' `league:tasks` (id -> points); the task's points are its tier's
   while Elder Chaos druid pulls remain unsupported; see teleport-anchoring-scroll.md), and a Sacred
   eel dissection (no dissection interaction). Obtain tasks with no content behind them also stay
   unmapped: Arnold Lydspor's Swan
-  Song hands over only a small fishing net ("Receive a gift from Arnold"), a Gorak exists only in
-  its quest and has no drop table ("Get a Gem from a Gorak"), an Ecumenical Key is only a Nex shard
+  Song hands over only a small fishing net ("Receive a gift from Arnold"), an Ecumenical Key is only a Nex shard
   combine here, not the Wilderness God Wars drop the task names ("Obtain an Ecumenical Key"), the
   Forthos Dungeon's Temple Key is not implemented ("Obtain the Temple Key"), the four Mysterious
   Hallowed Goods are granted nowhere ("Obtain Every Hallowed Tool"), the Memoriam Device's crystals
@@ -2933,8 +2994,7 @@ of LeaguePoints' `league:tasks` (id -> points); the task's points are its tier's
 
 ## Not yet
 
-Most task triggers (see Tasks), the Echo bosses themselves (and so three of the mastery points;
-`startEchoFight` in EchoOrbs.LeagueMode.js is where they start), the tier
+Most task triggers (see Tasks), remaining Echo encounter coverage (notably Sol Heredit), the tier
 passives left out above (clue-step progress and farming ticks), the boosted sources their own
 plugins have yet to ask about, and Shattered Relics' rules (see its section). Each is its own item
 on the progress tracker.
@@ -2978,6 +3038,8 @@ it does not establish client audio rendering or a natural end-to-end World login
 - **Leagues IV batch H** (overlay): `enter { place }` for Zanaris and the Kalphite Lair (the lair derived from its name), `kill` Lesser demon in `wizards-tower`; Soul Wars' `soul-wars:won` { player } (the winner's `release`, rsprox 79 tick 885) and Runecrafting's `runecrafting:located` { player, itemId } (a talisman's Locate that names a direction, rsprox 83 tick 269; the message now reads "The talisman pulls towards the south-west.", as live)); the place-bound rows `lumbridge-tree-patch` (Check a grown Magic Tree in Lumbridge, types 2/4/5) and `potato-trees` (Chop a log from a potato tree: the two trees at 3146,3274 and 3259,3300, types 4/5).
 - **Leagues IV batch J** (overlay): `prayer { all: [names] }` (every prayer named on at once, checked as each is switched on: "Superhuman Strength and Improved Reflexes", rsprox 73 tick 780); `fight-caves:jad-hit-unprotected` { player } (TzTok-Jad's Magic or Ranged hit that lands and is survived with no protection prayer on, rsprox 83 tick 8892); `kill` Dark wizard in `varrock-stone-circle` (rsprox 69 tick 1239).
 - **Leagues IV batch M** (overlay): `thieving:dorgesh-chest-looted` { player, kind, itemId, amount } (what a Dorgesh-Kaan chest gave; "Steal a Diamond" is the Uncut diamond), and a `kill` window of 6 cows in 16 ticks (10 seconds, as 5 seconds is 8 ticks).
+- **Leagues IV gaps, batch 6** (overlay `4`): "Build a Gold Sink" (the Gold sink is a sink-space piece, row 5568: Construction 47, 11,144 XP, ten condensed gold; `construction:furniture-built` key `GOLD_SINK`), "Fully deplete a Blood Essence" (blood essence is new, `BloodEssence.Runecrafting.js`: Activate, Check, a 50% extra blood rune a bound essence, a charge a rune, `runecrafting:blood-essence-depleted` at 0; docs/runecrafting.md), "Read a prayer book near a lectern" (the Great Brain Robbery's prayer book's Read emits `prayer-book:read` with `nearLectern`: a lectern object within 5 tiles, the radius ours; mapped in overlays `4` and `5`, but a god book is not counted so the task remains partial) and "Fish an old boot in stranglewood" (the dock's fishing spot, NPC 12267 "Cast", is new: a rod and bait, the Wiki's table, 7.5 XP a catch, the catch rate approximates the Wiki money-making guide's 100 catches/hour; Rada's blessing also doubles non-fish, clue bottles use base 99,000 and acorns use the Wiki's noteworthy line; `fishing:junk` now carries `place`). Not covered, and why: the five "Friend of House" tasks and "Complete Architectural Alliance" need Kourend favour, which live removed.
+- **Leagues 2020 gap** (overlay `2`): "Obtain a Rune Crossbow From a Lucky Impling": successful jar loot and unjarred catches emit `hunter:impling-reward` per received item (Lucky key, rune crossbow 9185; the table already held the crossbow). Failed inventory exchanges and missed catches do not emit it. The task requires Morytania (`area: 5`); for jars, this follows the existing convention of crediting the region where the jar is opened. Not covered: the Daeyalt essence mine (the cache has the rock locs 39094/39095 but the map places none, so spawn spots are unknown), the Prince Awowogei monkey back (item and 2,000-lap Ape Atoll prize not built), Agility Arena tickets (removed live), Trailblazer Boon (retired).
 - **Leagues IV gaps, batch 5** (overlay `4`): "Spawn a Skeletal Mage" is Open on a pot of bone seeds (new `plugins/items/BoneSeeds.plugin.js`, Wiki: Bone seeds /
   Skeleton Mage (Bone Seed)): the non-attackable Skeleton Mage (NPC 4318) stands one tile away, does a random emote (the emote tab's 855-866, ours) and is
   removed 6 ticks later (ours); `bone-seeds:opened` credits the task. The pot stays (the Wiki's Open can be repeated). No recording shows it.
@@ -3032,3 +3094,13 @@ Last Recall (tier 2) grants the Crystal of memories at a bank (the crystal and i
 
 The 2020 tier 5 relic grants the same Trailblazer axe, pickaxe and harpoon at a bank (custom items 50003-50005) and burns, smelts and cooks what they gather as Trailblazer Reloaded's does (effect `infernalGathering`, now leagues 2 and 4), with two differences the Wiki gives (Past appearances): the 2020 tools had no Toggle, the effect always on (the op stays on the shared item and refuses in league 2: "Nothing interesting happens."; a stale off-attribute is ignored there), and no extra speed (Reloaded's relic text gives the one-tick and two-tick bonuses; 2020's calls the tools crystal-tool variants with no requirements). League 2's axe and harpoon are therefore ordinary speed, and its pickaxe mines at a crystal pickaxe's pace (3 ticks, 1 in 4 a tick less on a members world), given where Mining picks the pickaxe (`mining:pickaxe-row`), so shooting stars, Guardians of the Rift and the other loops pace the same. That the 2020 tools had no tick bonus is inferred from the Wiki not stating one. Not done: the Leagues Tutor's reclaim of a lost 2020 tool, and the tools' destruction on death (both in the Wiki; the Sage is not in a 2020 world).
 
+
+
+Catalog generation can preserve offline leagues when the legacy Wiki mirror is unavailable:
+`--preserve-offline-from <baseline.json> --baseline-sha256 <sha256>` treats the existing complete
+catalog as an explicit immutable input, preserves offline league sections and their referenced
+places unchanged, and regenerates the live/era-backed leagues normally. The output records the
+baseline hash and preserved league types. This does not regenerate Trailblazer 2020: its own
+`generate-league2-tasks.mjs` still needs the offline Wiki database. The 7474 regeneration uses
+main `6e2a5415bfa8ed3697ec1388988cd219ee312dbe`'s catalog (SHA-256
+`a238d58649d21c271f656e586abb4722299b7682247cb1d34ea2c069ed0d3aac`) for league 2.

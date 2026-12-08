@@ -82,7 +82,8 @@ function isNoted(id) {
  * gather that asks with `announce`, room or not), `usable(id)` (whether consumers may
  * take `id` from it while it is carried), `followsOnDeath` (contents go where the item goes on death),
  * `emptiedOnPvpDeath` (a PvP death empties it even when it is kept) and `emptyOnDeathVarbit` (its
- * "Always empty ... on death" setting).
+ * "Always empty ... on death" setting), plus the bank panel's op: `bankEmpty(player)` (what that op
+ * does) and `bankFills(player)` (whether if4 relabels the op "Fill" - Events.StorageItems.js).
  */
 function register(family) {
   FAMILIES.set(family.key, { usable: () => false, followsOnDeath: false, openNames: [], worn: false, ...family });

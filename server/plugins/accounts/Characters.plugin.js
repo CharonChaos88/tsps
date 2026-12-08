@@ -10,7 +10,7 @@ module.exports = {
       help: "How many characters one account may hold, 1 to 6. At 1 the picker is skipped. Worlds hosted in a browser without account saving always use 1.",
     },
   },
-  enabled: false,
+  enabled: true,
   register(api) {
     api.registerLoginExtension(createLoginExtension);
     registerCommands(api);

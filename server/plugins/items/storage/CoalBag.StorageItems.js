@@ -1,13 +1,17 @@
 /**
- * Coal bag (https://oldschool.runescape.wiki/w/Coal_bag; docs/storage-items.md): 27 coal, 36 with
- * the Smithing cape's perk. Open, it takes coal as it is mined; smelting uses the inventory's coal
- * first, then the bag's. Only an empty bag can be destroyed.
+ * Coal bag (https://oldschool.runescape.wiki/w/Coal_bag; docs/storage-items.md): 27 coal, 1000 with
+ * the Smithing cape's perk. The Wiki's perk capacity is 36; this server raises it to 1000 on purpose,
+ * so the number here is ours and not OSRS behaviour. Open, it takes coal as it is mined; smelting uses
+ * the inventory's coal first, then the bag's. Only an empty bag can be destroyed. In the bank panel its
+ * op fills the bag from the inventory while there is room and coal to take, and reads Empty once the
+ * bag is full or the inventory has no coal, banking what the bag holds (the plank sack's captured rule,
+ * applied to the coal bag; the coal bag's bank op was never captured).
  */
 const Storage = require("./Common.StorageItems");
 
 const NAMES = ["Coal bag", "Open coal bag"];
 const CAPACITY = 27;
-const CAPE_CAPACITY = 36;
+const CAPE_CAPACITY = 1000;
 /** Where the CoalBag plugin this replaced kept the bag's coal; moved into the store on login. */
 const LEGACY_ATTRIBUTE = "coal-bag:coal";
 
@@ -29,10 +33,15 @@ const family = {
   accepts: (id) => id === Storage.core.ItemIdentifiers.COAL,
   room: (player, _id, held) => capacity(player) - held.reduce((sum, entry) => sum + entry.amount, 0),
   gathers: (player) => Storage.hasOpen(player, family),
-  bankEmpty: emptyToBank,
+  bankEmpty: bankUse,
+  /** The bank panel labels this bag's op "Fill" while it can still take the inventory's coal. */
+  bankFills: (player) =>
+    Storage.total(player, family) < capacity(player) &&
+    player.getInventory().contains(Storage.core.ItemIdentifiers.COAL),
 };
 
-/** The Smithing cape's perk (the max cape's too), asked of the SkillCapes plugin. */
+/** The Smithing cape's perk (the max cape's too), asked of the SkillCapes plugin. The Wiki's perk
+ *  capacity is 36; this server deliberately raises it to 1000. */
 function capacity(player) {
   const request = { player, skill: "SMITHING", result: false };
   Storage.api.emitCustomEvent("skillcape:has-perk", request);
@@ -64,7 +73,7 @@ function check({ player }) {
 }
 
 function empty({ player }) {
-  if (Storage.core.Bank.isOpen(player)) return emptyToBank(player);
+  if (Storage.core.Bank.isOpen(player)) return emptyIntoBank(player);
   if (Storage.total(player, family) === 0) {
     player.sendMessage(MESSAGE.EMPTY);
     return;
@@ -73,12 +82,29 @@ function empty({ player }) {
   player.sendMessage(left > 0 ? contains(left) : MESSAGE.NOW_EMPTY);
 }
 
-function emptyToBank(player) {
+/**
+ * The bank panel's op (param 595, relabelled Fill by if4 - Events.StorageItems.js). The inventory's
+ * coal goes in while the bag has room; with the bag full, or no coal to take, the op empties the bag
+ * into the bank instead.
+ */
+function bankUse(player) {
+  if (family.bankFills(player)) {
+    fill({ player });
+    Storage.refreshBank(player);
+    return;
+  }
+  emptyIntoBank(player);
+}
+
+/** The bag's coal into the bank's coal tab, reporting what the bag has left. */
+function emptyIntoBank(player) {
   if (Storage.total(player, family) === 0) {
     player.sendMessage(MESSAGE.EMPTY);
     return;
   }
   Storage.emptyToBank(player, family);
+  const left = Storage.total(player, family);
+  player.sendMessage(left > 0 ? contains(left) : MESSAGE.NOW_EMPTY);
 }
 
 function toggle({ player, item }) {
@@ -131,4 +157,4 @@ module.exports = (api) => {
   });
 };
 
-Object.assign(module.exports, { NAMES, MESSAGE, capacity, contains });
+Object.assign(module.exports, { NAMES, MESSAGE, capacity, contains, bankUse });

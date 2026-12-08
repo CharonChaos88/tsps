@@ -22,7 +22,13 @@
       "recolorTo": [],
       "retextureFrom": [],
       "retextureTo": [],
-      "inventoryActions": ["Wield", null, null, null, "Drop"],
+      "inventoryActions": [
+        "Wield",
+        null,
+        null,
+        null,
+        "Drop"
+      ],
       "isTradable": false,
       "note": -1,
       "noteTemplate": -1,
@@ -31,12 +37,94 @@
       "placeholder": -1,
       "placeholderTemplate": -1
     },
-    "itemDef": { "tradeable": false },
+    "itemDef": {
+      "tradeable": false
+    },
     "models": {
       "1000000": "dragonic-katana/drop.dat",
       "1000001": "dragonic-katana/equip.dat"
     }
   },
-  {"id": 50001, "baseItemId": 28769, "objType": {"name": "Guardian horn", "examine": "A horn to call your loyal guardian.", "inventoryActions": ["Summon", "Dismiss", "Toggle-modes", "Change-outfit", "Destroy"], "subops": [], "isTradable": false}, "itemDef": {"tradeable": false}},
-  {"id": 50002, "baseItemId": 28771, "objType": {"name": "Sage's greaves", "examine": "Greaves that give you blazing speed.", "isTradable": false}, "itemDef": {"tradeable": false}}
+  {
+    "id": 50001,
+    "baseItemId": 28769,
+    "objType": {
+      "name": "Guardian horn",
+      "examine": "A horn to call your loyal guardian.",
+      "inventoryActions": [
+        "Summon",
+        "Dismiss",
+        "Toggle-modes",
+        "Change-outfit",
+        "Destroy"
+      ],
+      "subops": [],
+      "isTradable": false
+    },
+    "itemDef": {
+      "tradeable": false
+    }
+  },
+  {
+    "id": 50002,
+    "baseItemId": 28771,
+    "objType": {
+      "name": "Sage's greaves",
+      "examine": "Greaves that give you blazing speed.",
+      "isTradable": false
+    },
+    "itemDef": {
+      "tradeable": false
+    }
+  },
+  {
+    "id": 50003,
+    "baseItemId": 1277,
+    "objType": {
+      "name": "Royal Sickle",
+      "examine": "A magnificent sickle fit for royalty.",
+      "model": 1000002,
+      "maleModel": 1000003,
+      "femaleModel": 1000003,
+      "maleModel1": -1,
+      "maleModel2": -1,
+      "femaleModel1": -1,
+      "femaleModel2": -1,
+      "zoom2d": 1800,
+      "xan2d": 512,
+      "yan2d": 0,
+      "zan2d": 0,
+      "offsetX2d": 0,
+      "offsetY2d": 0,
+      "recolorFrom": [],
+      "recolorTo": [],
+      "retextureFrom": [],
+      "retextureTo": [],
+      "inventoryActions": [
+        "Wield",
+        null,
+        null,
+        null,
+        "Drop"
+      ],
+      "isTradable": false,
+      "note": -1,
+      "noteTemplate": -1,
+      "unnotedId": -1,
+      "notedId": -1,
+      "placeholder": -1,
+      "placeholderTemplate": -1
+    },
+    "itemDef": {
+      "tradeable": false
+    },
+    "models": {
+      "1000002": "royal-sickle/drop.dat",
+      "1000003": "royal-sickle/equip.dat"
+    },
+    "specialAttack": {
+    "from": 5698,
+    "energy": 10
+    }
+  }
 ]

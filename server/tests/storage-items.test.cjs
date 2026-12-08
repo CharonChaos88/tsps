@@ -224,7 +224,7 @@ const family = (key) => Storage.FAMILIES.get(key);
 /** FreeToPlay's members-item line, chat type 4 (rsprox 3205 tick 1204). */
 const MEMBERS_LINE = `4: ${require("../plugins/modes/FreeToPlay.plugin").ITEM_MESSAGE}`;
 
-test("the coal bag fills to 27, or 36 with the Smithing cape's perk, and reports the count", () => {
+test("the coal bag fills to 27, or 1000 with the Smithing cape's perk, and reports the count", () => {
   const bag = new Item(COAL_BAG, 1);
   const player = createPlayer([bag, ...items(Items.COAL, 27)]);
   option(player, bag, "Fill");
@@ -239,7 +239,7 @@ test("the coal bag fills to 27, or 36 with the Smithing cape's perk, and reports
   player.smithingCape = true;
   option(player, bag, "Fill");
   assert.equal(Storage.total(player, family("coal-bag")), 32);
-  assert.equal(CoalBag.capacity(player), 36);
+  assert.equal(CoalBag.capacity(player), 1000);
 });
 
 test("the coal bag empties into the inventory and says when it is empty", () => {
@@ -251,6 +251,45 @@ test("the coal bag empties into the inventory and says when it is empty", () => 
   option(player, bag, "Empty");
   assert.equal(player.getInventory().getAmount(Items.COAL), 10);
   assert.equal(player.messages.at(-1), "The coal bag is now empty.");
+});
+
+test("in the bank panel, the coal bag's op fills from the inventory and empties once it is full", () => {
+  const bag = new Item(COAL_BAG, 1);
+  const player = createPlayer([bag, ...items(Items.COAL, 27)]);
+  player.status = PlayerStatus.BANKING;
+  player.interfaceId = Bank.MAIN_INTERFACE_ID;
+  const slot = player.getInventory().getItems().indexOf(bag);
+  const coalTab = Bank.getTabForItem(player, Items.COAL);
+  const op9 = () => PluginManager.emitCustomEvent(Bank.INVENTORY_OP_EVENT, { player, item: bag, slot, op: 9, handled: false });
+
+  PluginManager.emitCustomEvent(Bank.REFRESHED_EVENT, { player });
+  assert.equal(player.getPacketSender().getVarp(264), 1 << slot, "if4 labels the bag's op Fill");
+  op9();
+  assert.equal(Storage.total(player, family("coal-bag")), 27);
+  assert.equal(player.getInventory().getAmount(Items.COAL), 0);
+  assert.equal(player.messages.at(-1), "The coal bag contains 27 pieces of coal.");
+
+  // Full, coal left in the inventory: the label drops to Empty and the click banks the bag's coal.
+  player.getInventory().getItems().push(...items(Items.COAL, 5));
+  PluginManager.emitCustomEvent(Bank.REFRESHED_EVENT, { player });
+  assert.equal(player.getPacketSender().getVarp(264), 0, "a full bag's op reads Empty");
+  op9();
+  assert.equal(Storage.total(player, family("coal-bag")), 0, "the bag's coal is in the bank");
+  assert.equal(player.getBank(coalTab).getAmount(Items.COAL), 27);
+  assert.equal(player.messages.at(-1), "The coal bag is now empty.");
+
+  // Nothing in the bag, coal in the inventory: the op fills again.
+  op9();
+  assert.equal(Storage.total(player, family("coal-bag")), 5);
+  assert.equal(player.messages.at(-1), "The coal bag contains 5 pieces of coal.");
+  player.getInventory().deleteNumber(Items.COAL, 5);
+  op9();
+  assert.equal(player.getBank(coalTab).getAmount(Items.COAL), 32);
+  assert.equal(player.messages.at(-1), "The coal bag is now empty.");
+
+  // Nothing in the bag and nothing to take.
+  op9();
+  assert.equal(player.messages.at(-1), "The coal bag is empty.");
 });
 
 test("only an open coal bag takes mined coal, and only while it has room", () => {

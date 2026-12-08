@@ -3,8 +3,9 @@
  * session. Each cycle starts `firstDelay` ticks after the session (then every `interval`
  * ticks, or `interval(player)` read as each cycle opens): `begin(player)` runs the cycle's
  * opening (a message, the animation), and
- * `step(player)` makes the item `finishDelay` ticks later. Either returning false ends the
- * session, as do `remaining` running out and the player moving, dying or logging out.
+ * `step(player)` makes the item `finishDelay` ticks later, or the session's own `actions` count
+ * that tick. Either returning false ends the session, as do `remaining` running out and the
+ * player moving, dying or logging out.
  */
 const Core = require("./Core.Smithing");
 const { pauseForLevelUp, actionInterval } = require("../SkillActions");
@@ -14,10 +15,10 @@ const SESSIONS = new Map();
 const EVERY_TICK = [];
 let tick = 0;
 
-function start(player, { type, skill = null, remaining, interval, firstDelay = 0, finishDelay = 0, begin, step, onStop }) {
+function start(player, { type, skill = null, remaining, interval, firstDelay = 0, finishDelay = 0, actions = null, begin, step, onStop }) {
   stop(player, false);
   SESSIONS.set(player, {
-    type, skill, remaining, interval, finishDelay, begin, step, onStop,
+    type, skill, remaining, interval, finishDelay, actions, begin, step, onStop,
     // Movement before admission (such as approaching a furnace) belongs to the old action.
     startLocation: player.getLocation().clone(),
     // The task's next run is the tick the session started on (offset 0).
@@ -79,8 +80,10 @@ function advance(player, session) {
   }
   if (session.finishAt == null || tick < session.finishAt) return true;
   session.finishAt = null;
-  // Content may make several items in the one cycle ("skills:actions-per-cycle", a league relic's all at once).
-  const actions = require("./Common.Smithing").actionsPerCycle(player, session.skill ?? Core.Skill.SMITHING, session.type);
+  // The session's own batch wins (the Smithing cape's instant smelt: the quantity the player chose);
+  // otherwise content may make several items in the one cycle ("skills:actions-per-cycle", a league relic's all at once).
+  const actions = session.actions != null ? Math.min(session.actions, session.remaining)
+    : require("./Common.Smithing").actionsPerCycle(player, session.skill ?? Core.Skill.SMITHING, session.type);
   for (let done = 0; done < actions; done++) {
     if (!session.step(player)) {
       if (done === 0) return false;

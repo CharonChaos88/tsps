@@ -127,15 +127,26 @@ function resolveRecipe(player, recipe) {
   return perfect && hasIngredients(player, perfect) ? perfect : recipe;
 }
 
+/**
+ * The Smithing cape's perk (this server's, not the Wiki's: the cape's recorded perk is gold bar
+ * XP and a fuller coal bag). Worn, it smelts as an instant action: the bar on the click's tick,
+ * the whole selected quantity in that one cycle. Asked through the Skillcapes plugin's event.
+ */
+function smeltsInstantly(player) {
+  const cape = { player, skill: "SMITHING", inventory: false, result: false };
+  Core.api.emitCustomEvent("skillcape:has-perk", cape);
+  return cape.result === true;
+}
+
 /** Opens the cycle: the message, animation and sound; the ore goes in on the finish tick. */
-function beginSmelt(player, recipe) {
+function beginSmelt(player, recipe, instant = (recipe.finishDelay ?? SMELT_FINISH_TICKS) === 0) {
   if (!hasIngredients(player, resolveCatalyst(player, recipe))) {
     player.sendMessage(recipe.missingMessage);
     return false;
   }
   if (recipe.smeltMessage) spam(player, recipe.smeltMessage);
   // Immediate recipes animate at the exchange below, once rather than twice.
-  if ((recipe.finishDelay ?? SMELT_FINISH_TICKS) > 0) player.performAnimation(animation("human_furnace"));
+  if (!instant) player.performAnimation(animation("human_furnace"));
   Core.Sounds.sendSound(player, Core.Sound.SMELTING);
   return true;
 }
@@ -187,15 +198,22 @@ function startSmelting(player, chosen, amount, furnaceId = -1) {
     player.sendMessage(recipe.missingMessage);
     return false;
   }
+  const instant = smeltsInstantly(player);
+  // Molten glass and the others with no finish delay animate once, at the exchange (their own
+  // recipe's flag); the cape's instant smelt joins that case rather than replacing it.
+  const immediate = instant || (recipe.finishDelay ?? SMELT_FINISH_TICKS) === 0;
   Sessions.start(player, {
     type: "smelt",
     // Molten glass is a Crafting recipe at the same furnace: its batching is Crafting's question.
     skill: recipe.skill ?? Core.Skill.SMITHING,
     remaining: amount,
-    firstDelay: recipe.firstDelay ?? 0,
-    interval: recipe.interval ?? SMELT_INTERVAL_TICKS,
-    finishDelay: recipe.finishDelay ?? SMELT_FINISH_TICKS,
-    begin: (smelter) => beginSmelt(smelter, recipe),
+    // The Smithing cape smelts instantly: no first delay, the bar on the cycle's own tick,
+    // and the whole selected quantity made in that cycle (fastest possible pace).
+    firstDelay: instant ? 0 : (recipe.firstDelay ?? 0),
+    interval: instant ? 1 : (recipe.interval ?? SMELT_INTERVAL_TICKS),
+    finishDelay: instant ? 0 : (recipe.finishDelay ?? SMELT_FINISH_TICKS),
+    actions: instant ? amount : null,
+    begin: (smelter) => beginSmelt(smelter, recipe, immediate),
     step: (smelter) => finishSmelt(smelter, recipe, furnaceId),
   });
   return true;
@@ -361,6 +379,7 @@ Object.assign(module.exports, {
   withCatalyst,
   resolveCatalyst,
   smeltingXp,
+  smeltsInstantly,
   startSmelting,
   isSmeltingActive,
   useOnFurnace,

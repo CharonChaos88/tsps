@@ -35,7 +35,7 @@ Log basket, Tackle box). The open and closed variants are the same container (`C
 
 | Container | Holds | Fills itself | Used from it |
 | --- | --- | --- | --- |
-| Coal bag | 27 coal, 36 with the Smithing cape's perk (`skillcape:has-perk`) | open: mined coal | smelting, after the inventory's coal |
+| Coal bag | 27 coal, 1000 with the Smithing cape's perk (`skillcape:has-perk`; ours - the Wiki's perk capacity is 36) | open: mined coal | smelting, after the inventory's coal |
 | Gem bag | 60 of each uncut sapphire to dragonstone | open: picked-up gems, mined gems, the gem stall, pickpocketed gems, Shooting Star gems | - |
 | Gem pouch, gem satchel, gem tote | 5, 10 and 20 of each uncut opal, jade and red topaz | open: mined gems only | - |
 | Gem sack | 60 of each of the eight uncut gems held by the bag and tote | open: precious gems from the gem bag's sources; semi-precious gems from mining | - |
@@ -126,6 +126,12 @@ script 2576: the item's param 595, "Empty" or "Use"). The plank sack's op fills 
 inventory while it holds planks and otherwise empties into the bank (Wiki). Since 27 August 2025
 its label follows: script 2576 shows "Fill" for every slot whose bit is set in varp 264 (`if4`),
 which the plugin sets on each `bank:refreshed` (emitted by `Bank.refreshItems`).
+
+The coal bag's op works the same way: it reads "Fill" while the bag has room and the inventory has coal,
+and clicking it fills the bag from the inventory (the count line afterwards). Once the bag is full, or the
+inventory has no coal, the label is "Empty" and the same click banks the bag's coal, saying
+"The coal bag is now empty." or what is left in it. That op is ours, following the plank sack's rule;
+the coal bag's bank op was never captured.
 
 The client used to send any item op named "Empty", "Fill", "Check" and so on as a plain
 inventory option, even from the bank panel; it now leaves the bank panel's ops to the bank.

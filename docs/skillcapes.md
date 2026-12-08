@@ -37,7 +37,7 @@ Firemaking cape's light, the Slayer cape's repeat chance).
 | Runecraft: every altar without talisman or tiara (varbits `rc_no_tally_required_*`) | `skills/Runecrafting.plugin.js` |
 | Sailing: teleport a boat to the Pandemonium and rename a boat | `skills/sailing/BoatTeleport.Sailing.js` via `sailing:cape-teleport` / `sailing:cape-rename-boat` |
 | Slayer: no combat requirement (worn); 10% previous task (carried) | `skills/slayer/Tasks.Slayer.js` |
-| Smithing: gold bar XP; coal bag holds 36 | `skills/Smithing.plugin.js`, `items/storage/CoalBag.StorageItems.js` |
+| Smithing: gold bar XP; coal bag holds 1000 (ours; the Wiki's perk capacity is 36); smelts the chosen quantity instantly (ours) | `skills/Smithing.plugin.js`, `items/storage/CoalBag.StorageItems.js`, `skills/smithing/Smelting.Smithing.js` |
 | Thieving: +10% pickpocket | `skills/thieving/Pickpocket.Thieving.js` |
 | Woodcutting: +10% nests | `skills/Woodcutting.plugin.js` |
 | Agility: graceful cape substitute | `items/GracefulOutfit.plugin.js` |

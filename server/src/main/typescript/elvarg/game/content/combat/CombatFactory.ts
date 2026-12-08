@@ -1224,7 +1224,8 @@ export class CombatFactory {
                     CombatFactory.poisonEntity(
                         target,
                         poisonSeverity,
-                        poisonType === PoisonType.VENOM ? 2 : 1
+                        poisonType === PoisonType.VENOM ? 2 : 1,
+                        attacker
                     );
                 }
             }
@@ -1368,7 +1369,7 @@ export class CombatFactory {
             other != null && other.getHitpoints() > 0 && registered(other));
     }
 
-    public static poisonEntity(entity: Mobile, poisonSeverity: number, poisonOrbType: number = 1) {
+    public static poisonEntity(entity: Mobile, poisonSeverity: number, poisonOrbType: number = 1, attacker?: Mobile) {
         if (poisonSeverity <= 0) {
             return;
         }
@@ -1419,6 +1420,11 @@ export class CombatFactory {
             }
         }
 
+        // Tell a player who afflicted another entity (their own status has its own message).
+        if (!alreadyPoisoned && attacker?.isPlayer()) {
+            const who = entity.isPlayer() ? "opponent" : "target";
+            attacker.getAsPlayer().sendMessage(isVenom ? `Your ${who} has been envenomed!` : `Your ${who} has been poisoned!`);
+        }
         entity.setVenomed(isVenom);
         // Venom overrides any existing (weaker) poison outright and starts its
         // own escalating curve; regular poison keeps the OSRS re-poison rule of

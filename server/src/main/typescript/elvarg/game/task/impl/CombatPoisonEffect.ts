@@ -102,7 +102,7 @@ export class CombatPoisonEffect extends Task {
       // formula), escalates by 2 each hit up to a cap of 20, and does not
       // decay or expire on its own - only a cure ends it.
       const generation = this.entity.getVenomGeneration();
-      const hit = new HitDamage(currentValue, HitMask.GREEN).onApplied(damageTaken => {
+      const hit = new HitDamage(currentValue, HitMask.GREEN).setSplatTypes(67, 67).onApplied(damageTaken => {
         if (damageTaken > 0 && this.entity.isRegistered() && this.entity.isVenomed() &&
             this.entity.getVenomGeneration() === generation) {
           this.entity.setLastVenomDamage(damageTaken);
@@ -479,6 +479,8 @@ export class CombatPoisonData {
     // its br_ copy; 29797/29798 are its note and placeholder.
     CombatPoisonData.types.set(ItemIdentifiers.NOXIOUS_HALBERD, PoisonType.VENOM);
     CombatPoisonData.types.set(ItemIdentifiers.NOXIOUS_HALBERD_4, PoisonType.VENOM);
+    // Custom Royal Sickle (custom-items.json id 50003) poisons like a dragon dagger (p++).
+    CombatPoisonData.types.set(50003, PoisonType.SUPER);
     // Note: Abyssal tentacle has no poison/venom effect in OSRS - do not add it here.
   }
 

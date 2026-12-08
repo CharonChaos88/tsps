@@ -589,7 +589,7 @@ function boostClock() {
 function sendBoostDrainTimer({ player, remaining: restoreLeft }) {
   if (player?.isPlayerBot?.()) return;
   const { PrayerHandler } = pluginApi.core;
-  const preserve = PrayerHandler.isActivated(player, PrayerHandler.PRESERVE);
+  const preserve = preserving(player);
   const stretched = Boolean(player.getAttribute(ATTR_BOOST_CYCLE_PRESERVED));
   const now = boostClock();
   // Not running yet: after a login it resumes from the segment saved at logout, on the same tick
@@ -654,10 +654,16 @@ function hasDecayingBoost(player) {
   return false;
 }
 
+/** Preserve, or Ruinous Powers' Berserker (Wiki: boosted combat stats last 50% longer), is on. */
+function preserving(player) {
+  const { PrayerHandler } = pluginApi.core;
+  return PrayerHandler.isActivated(player, PrayerHandler.PRESERVE) === true || PrayerHandler.isActivated(player, PrayerHandler.BERSERKER) === true;
+}
+
 /** Whether Preserve is on and has been for 15 seconds. */
 function preserveWarm(player, now) {
   const { PrayerHandler } = pluginApi.core;
-  if (!PrayerHandler.isActivated(player, PrayerHandler.PRESERVE)) return false;
+  if (!preserving(player)) return false;
   return now - Number(player.getAttribute(ATTR_PRESERVE_SINCE)) >= PRESERVE_WARMUP_MS;
 }
 
@@ -681,7 +687,8 @@ function preserveStretchesCycle(player, now, cycleEnd) {
 }
 
 function notePreserveActivated({ player, prayerId }) {
-  if (prayerId === pluginApi.core.PrayerHandler.PRESERVE) player.setAttribute(ATTR_PRESERVE_SINCE, boostClock());
+  const { PRESERVE, BERSERKER } = pluginApi.core.PrayerHandler;
+  if (prayerId === PRESERVE || prayerId === BERSERKER) player.setAttribute(ATTR_PRESERVE_SINCE, boostClock());
 }
 
 /**
@@ -943,6 +950,19 @@ registerDrink({ name: "Beer", chains: [[Items.BEER]], emptyItemId: Items.BEER_GL
     heal(player, 1);
     boostSkill(player, Skill.STRENGTH, 1, 0.02);
     lowerSkillByCurrent(player, Skill.ATTACK, 1, 0.06);
+  } });
+
+// Beer tankard (Wiki): heals 4, Strength +(2 + 4% of base), Attack -(2 + 10% of current), the empty
+// Tankard left. rsprox captures (local 1001364 tick 3056, at 49 Attack / 63 Strength): human_eat, sound
+// 2401, two spam lines, Attack 43, Strength 67. The lines are the Wiki's ("You quaff the beer. You feel
+// slightly reinvigorated... but very dizzy too"), split as the recording splits them. Recorded difference:
+// that recording has no "slightly" ("You quaff the beer. You feel reinvigorated...").
+registerDrink({ name: "Beer tankard", chains: [[Items.BEER_TANKARD]], emptyItemId: Items.TANKARD,
+  drink: { messages: () => ["You quaff the beer. You feel slightly reinvigorated...", "...but very dizzy too."] },
+  requiresFoodPermission: true, shareable: false, effect: (player) => {
+    heal(player, 4);
+    boostSkill(player, Skill.STRENGTH, 2, 0.04);
+    lowerSkillByCurrent(player, Skill.ATTACK, 2, 0.1);
   } });
 
 // https://oldschool.runescape.wiki/w/Cider and /w/Brewing
@@ -2258,6 +2278,8 @@ function handlePotionDrink(player, itemId, slot) {
   if (line) spam(line);
   // Every dose counts, with or without a drink line of its own in potion-drink-lines.json.
   if (!entry.potion.drink?.messages) countSip(player, itemId);
+  // "potions:drinking": the dose is going ahead (every refusal is behind it); its effect follows, then "potions:drunk".
+  pluginApi.emitCustomEvent("potions:drinking", { player, itemId, name: entry.potion.name });
   entry.potion.effect(player);
 
   if (entry.potion.drink?.messages) {

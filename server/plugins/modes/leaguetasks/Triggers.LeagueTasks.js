@@ -21,11 +21,12 @@
  * A kill may also carry conditions, kept in a separate list and read off the killing blow when the
  * NPC dies (`onCombatHitResolved` records the last hit each player landed, keyed by the NPC, and
  * `onNpcDeath` reads it): `weapon`/`weapons` (the final blow from one of those items), `spell`/`spells`
- * (from one of those spells), `style` ("melee", "ranged", "magic"), `worn` (that equipment on at the
+ * (from one of those spells), `style` ("melee", "ranged", "magic"), `fightType` (a FightType registry key), `worn` (that equipment on at the
  * death), `oneHit` (one blow of at least the target's hitpoints), `noDamage` (the target never hurt a
  * player), `solo` (no other player damaged it) and `window { count, ticks }` (the count of its kills
  * within that many ticks). A creature killed with a named weapon whatever it is ("5 creatures with a
- * mace as the final hit") is `kill-any-with { items?, spells?, count }`, counted on any attackable NPC's death;
+ * mace as the final hit") is `kill-any-with { items?, spells?, excluding?, count }`, counted on any attackable NPC's death
+ * (`excluding` lists names that do not count);
  * "any one of a group N times" (the God Wars bosses) is `kill-any-one { npcs, count }`, one of them
  * reaching N, not their total; and a `kill-each` may add `noLeave` (every one of its NPCs without
  * leaving, one after the other, reset when the player does).
@@ -295,7 +296,7 @@ function articleSwapped(key) {
  */
 function conditionalKill(trigger) {
   return trigger.weapon !== undefined || trigger.weapons !== undefined || trigger.spell !== undefined || trigger.spells !== undefined
-    || trigger.style !== undefined || trigger.worn !== undefined || trigger.oneHit === true || trigger.noDamage === true
+    || trigger.style !== undefined || trigger.fightType !== undefined || trigger.worn !== undefined || trigger.oneHit === true || trigger.noDamage === true
     || (trigger.solo === true && trigger.credited !== true) || trigger.window !== undefined;
 }
 
@@ -317,6 +318,12 @@ function wornIds(player) {
   const ids = new Set();
   for (const item of player.getEquipment?.()?.getItems?.() ?? []) if (item && Number(item.getId?.()) >= 0) ids.add(Number(item.getId()));
   return ids;
+}
+
+/** Whether the player wears any of the items, by name. */
+function wearsAny(player, names) {
+  const wanted = new Set(names.map((name) => String(name).toLowerCase()));
+  return [...wornIds(player)].some((id) => wanted.has(String(Common.core.ItemDefinition.forId(id)?.getName?.() ?? "").toLowerCase()));
 }
 
 /** The server's combat spell by name (CombatSpells' key: EARTH_BLAST is "earth blast"). */
@@ -345,6 +352,7 @@ function blowOf(player, hit, target) {
     weapon: equippedWeaponId(player),
     spell: spellNameOf(hit?.getSpell?.()),
     style: styleName(hit?.getCombatType?.()),
+    fightType: player.getFightType?.(),
     damage: Number(hit?.getTotalDamage?.() ?? 0),
     worn: wornIds(player),
     hitpoints: Number(target?.getMaxHitpoints?.() ?? 0),
@@ -371,12 +379,16 @@ function combatHitResolved({ attacker, target, hit }) {
 /** Whether a blow satisfies a conditional kill's conditions (and the death event, for solo). */
 function blowSatisfies(task, blow, event, player) {
   const trigger = task.trigger;
-  if (!blow) return trigger.noDamage === true && trigger.worn === undefined && trigger.oneHit !== true && trigger.solo !== true;
+  if (!blow) return trigger.noDamage === true && trigger.fightType === undefined && trigger.worn === undefined && trigger.oneHit !== true && trigger.solo !== true;
   const weapons = trigger.weapons ?? trigger.weapon;
   if (weapons !== undefined && !weapons.map(Number).includes(blow.weapon)) return false;
   const spells = trigger.spells ?? trigger.spell;
   if (spells !== undefined && !spells.includes(blow.spell)) return false;
   if (trigger.style !== undefined && trigger.style !== blow.style) return false;
+  if (trigger.fightType !== undefined) {
+    const wanted = Common.core.FightType[trigger.fightType];
+    if (!wanted || wanted !== blow.fightType) return false;
+  }
   if (trigger.worn !== undefined && !(trigger.worn.map(Number).some((id) => blow.worn.has(id)))) return false;
   if (trigger.oneHit === true && !(blow.hitpoints > 0 && blow.damage >= blow.hitpoints)) return false;
   if (trigger.noDamage === true && hurtPlayers.has(event.npc)) return false;
@@ -420,7 +432,7 @@ function windowOf(player, taskId, ticks) {
 }
 function deleteWindow(player, taskId) { killWindows.get(player)?.delete(taskId); }
 
-/** `kill-any-with { items?, spells?, count }`: any NPC killed with one of the items, or spells, as the final blow. */
+/** `kill-any-with { items?, spells?, excluding?, without?, count }`: any NPC killed with one of the items, or spells, as the final blow; `excluding` names NPCs that do not count (the Wiki's "Imps do not count"); `without` names items the player must not be wearing ("without wearing boots for protection"). */
 function creditAnyWith(player, type, npc, at) {
   const tasks = indexOf(type).anyWith;
   if (!tasks.length) return;
@@ -429,8 +441,11 @@ function creditAnyWith(player, type, npc, at) {
   const done = new Set(Common.completedIds(player));
   const progress = { ...killsOf(player) };
   const reached = [];
+  const name = String(npcName(npc) ?? "").toLowerCase();
   for (const task of tasks) {
     if (done.has(task.id) || !inArea(task, type, at ?? tileOf(player))) continue;
+    if (task.trigger.excluding?.some((other) => String(other).toLowerCase() === name)) continue;
+    if (task.trigger.without && wearsAny(player, task.trigger.without)) continue;
     if (task.trigger.items && !task.trigger.items.map(Number).includes(blow.weapon)) continue;
     if (task.trigger.spells && !task.trigger.spells.includes(blow.spell)) continue;
     const total = (Number(progress[task.id]) || 0) + 1;

@@ -51,8 +51,12 @@ export class Bank extends ItemContainer {
     public static readonly MAX_SLOTS = 1410;
     /** Slots a tab starts with; it grows, up to MAX_SLOTS, as items are added. */
     private static readonly INITIAL_TAB_SLOTS = 352;
-    /** bank_locked_slots: the client's slots past the player's capacity. */
-    private static readonly LOCKED_SLOTS_VARP = 4611;
+    /**
+     * bank_locked_slots: the inventory's deposit locks, not bank space. The cache's varbits on it are
+     * bank_side_slot_overview (bits 0-27, one per locked slot), bank_side_slot_ignoreinvlocks (bit 30)
+     * and bank_side_slot_showop (bit 31); BankSettings' DepositLocks owns them.
+     */
+    private static readonly DEPOSIT_LOCKS_VARP = 4611;
     /**
      * `{ player, capacity }`, asked whenever the bank checks its room: a plugin sets `capacity`
      * to the player's bank space. Left alone, every slot is open (MAX_SLOTS).
@@ -62,6 +66,8 @@ export class Bank extends ItemContainer {
     public static readonly FULL_EVENT = "bank:full";
     /** `{ player }` once the bank interface has opened (not on a tab change). */
     public static readonly OPENED_EVENT = "bank:opened";
+    /** `{ player }` after the interface is sent, including a reopen while already banking. */
+    public static readonly INTERFACE_OPENED_EVENT = "bank:interface-opened";
     /** Live's line when a withdraw finds no inventory room, for plugin storages in the bank too. */
     public static readonly INVENTORY_FULL_MESSAGE = INVENTORY_FULL_MESSAGE;
     /** Players whose items move between tabs, or load, without the capacity applying. */
@@ -1445,6 +1451,18 @@ export class Bank extends ItemContainer {
         return StackType.STACKS;
     }
 
+    /**
+     * The player's deposit locks as the whole bank_locked_slots varp, so opening the bank draws the
+     * locks Deposit inventory will keep ("bank:deposit-locks"); none without the plugin.
+     */
+    private static depositLocksVarp(player: Player): number {
+        const request: { player: Player; settings: { locks: number; ignoreLocks: boolean; showLockOps: boolean } | null } = { player, settings: null };
+        getPluginManager().emitCustomEvent("bank:deposit-locks", request);
+        const settings = request.settings;
+        if (!settings) return 0;
+        return (settings.locks & 0x0fffffff) | (settings.ignoreLocks ? 1 << 30 : 0) | (settings.showLockOps ? 1 << 31 : 0);
+    }
+
     public open(): Bank {
         const pluginCanBank = getPluginManager().emitCanBank(this.getPlayer(), "open");
         if (pluginCanBank === false) {
@@ -1464,7 +1482,7 @@ export class Bank extends ItemContainer {
         const varps = {
             548: 1,
             [Bank.SIDE_WEAR_OPS_VARP]: Bank.sideWearOpsMask(player),
-            [Bank.LOCKED_SLOTS_VARP]: Bank.MAX_SLOTS - Bank.getCapacity(player),
+            [Bank.DEPOSIT_LOCKS_VARP]: Bank.depositLocksVarp(player),
         };
         const varbits: Record<number, number> = {
             3755: player.isPlaceholders() ? 1 : 0,
@@ -1472,7 +1490,6 @@ export class Bank extends ItemContainer {
             3959: player.insertModeReturn() ? 1 : 0,
             [Bank.REQUESTED_QUANTITY_VARBIT]: player.getBankCustomQuantity(),
             4150: player.getCurrentBankTab(),
-            5450: 1,
             6590: player.getBankQuantityMode(),
         };
         for (let tab = 1; tab <= 9; tab++) {
@@ -1494,6 +1511,7 @@ export class Bank extends ItemContainer {
             .sendInterfaceFlagsRange((Bank.SIDE_INTERFACE_ID << 16) | Bank.SIDE_WORN_CHILD, 0, 27, Bank.SIDE_WORN_FLAGS)
             .sendVarbit(12393, 1)
             .sendString(`Bank of ${getWorldDefinition().name}`, (Bank.MAIN_INTERFACE_ID << 16) | 3);
+        getPluginManager().emitCustomEvent(Bank.INTERFACE_OPENED_EVENT, { player });
         // Captured: the bank opens on the inventory, not a container left in view last time.
         if (opening && sender.getVarbit(Bank.VIEW_CONTAINER_VARBIT) !== 0) {
             sender.sendVarbit(Bank.VIEW_CONTAINER_VARBIT, 0).sendConfig(Bank.VIEW_CONTAINER_OBJ_VARP, -1);

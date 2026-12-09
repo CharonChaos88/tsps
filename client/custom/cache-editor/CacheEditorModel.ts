@@ -55,8 +55,21 @@ export const canExtract = (kind: string) => (EXTRACT_KINDS as readonly string[])
 /** The Model Extractor's routes, on the loopback authoring service (they read and write local files). */
 export const extractPath = (kind: string, id: number) => `/extract?${query({ kind, id })}`;
 export const libraryPath = (kind: AssetKind) => `/library?${query({ kind })}`;
+export const libraryModelPath = (path: string) => `/library-model?${query({ path })}`;
+export const assetBytesPath = (kind: AssetKind, id: number) => `/asset-bytes?${query({ kind, id })}`;
 export const npcAnimationsPath = (id: number) => `/npc-animations?${query({ id })}`;
 export const animationBodiesPath = (id: number) => `/animation-bodies?${query({ id })}`;
+export const gameplayPath = (kind: "item" | "npc", id: number) => `/api/cache-gameplay?${query({ kind, id })}`;
+export const specialWeaponsPath = (q = "") => `/api/cache-special-weapons${q ? `?${query({ q })}` : ""}`;
+
+export type SpecialWeaponRow = { id: number; name: string; specialId: string; energy: number };
+
+/** Decodes a base64 model payload into Int8Array bytes for ModelData.decode. */
+export function base64ToInt8Array(data: string): Int8Array {
+    const decoded = atob(data);
+    if (decoded.length < 18) throw new Error("Custom model is truncated");
+    return Int8Array.from(decoded, (byte) => byte.charCodeAt(0));
+}
 
 /** A data/models folder name the extractor accepts: lower case letters, digits and dashes. */
 export const folderNameOf = (text: string) => text.toLowerCase().replace(/<[^>]*>/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
@@ -157,7 +170,8 @@ export function withPickedId(row: OverlayRow, field: CacheField, id: number): Ov
     const list = Array.isArray(current) ? current as number[] : [];
     return withField(row, field.name, list.includes(id) ? list : [...list, id]);
 }
-export const searchPath = (text: string, kind?: string | null, limit = 20) => `/api/cache-search?${query({ text, kind: kind ?? undefined, limit })}`;
+export const searchPath = (text: string, kind?: string | null, limit = 20, baseOnly = false) =>
+    `/api/cache-search?${query({ text, kind: kind ?? undefined, limit, baseOnly: baseOnly ? "1" : undefined })}`;
 
 /** Item, loc and NPC cache definitions expose model recolor pairs. */
 export const supportsModelRecolor = (kind: string) => kind === "item" || kind === "loc" || kind === "npc";
@@ -280,10 +294,12 @@ export const linkTone = (link: CacheLink): "known" | "missing" | "unverified" =>
 export function formatFieldValue(value: unknown): string {
     return value === undefined ? "" : typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
 }
+const ACTION_LIST_FIELDS = new Set(["actions", "inventoryActions", "groundActions"]);
+
 export function parseFieldValue(field: CacheField, raw: string): unknown {
     const text = raw.trim();
     const parse = (type: string, value: unknown): boolean => {
-        if (type.endsWith("[]")) return Array.isArray(value) && value.every(entry => (entry === null && field.name === "actions") || parse(type.slice(0, -2), entry));
+        if (type.endsWith("[]")) return Array.isArray(value) && value.every(entry => (entry === null && ACTION_LIST_FIELDS.has(field.name)) || parse(type.slice(0, -2), entry));
         if (type === "int") return typeof value === "number" && Number.isInteger(value);
         if (type === "number") return typeof value === "number" && Number.isFinite(value);
         if (type === "map") return value !== null && typeof value === "object" && !Array.isArray(value);

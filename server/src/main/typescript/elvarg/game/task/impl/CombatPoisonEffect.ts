@@ -211,9 +211,6 @@ export enum PoisonType {
   VENOM = 12,
 }
 
-/** Custom items aren't in the cache; this id comes from data/definitions/custom-items.json. */
-export const ROYAL_SICKLE_ITEM_ID = 50007;
-
 export class CombatPoisonData {
   public static types = new Map<number, PoisonType>();
 
@@ -482,8 +479,7 @@ export class CombatPoisonData {
     // its br_ copy; 29797/29798 are its note and placeholder.
     CombatPoisonData.types.set(ItemIdentifiers.NOXIOUS_HALBERD, PoisonType.VENOM);
     CombatPoisonData.types.set(ItemIdentifiers.NOXIOUS_HALBERD_4, PoisonType.VENOM);
-    // Custom Royal Sickle (custom-items.json id ROYAL_SICKLE_ITEM_ID) poisons like a dragon dagger (p++).
-    CombatPoisonData.types.set(ROYAL_SICKLE_ITEM_ID, PoisonType.SUPER);
+    // Custom item poison/venom effects live in data/definitions/custom-items.json (handled by WeaponEffects.plugin.js).
     // Note: Abyssal tentacle has no poison/venom effect in OSRS - do not add it here.
   }
 

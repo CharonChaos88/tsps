@@ -1,4 +1,14 @@
 {
   "version": 1,
-  "rows": []
+  "rows": [],
+  "assets": [
+    {
+      "kind": "model",
+      "id": 1000004,
+      "name": "royal-sickle/equip.dat",
+      "file": "model/5ce79de0fa724100a751d66338bfc176.dat",
+      "hash": "5ce79de0fa724100a751d66338bfc176",
+      "size": 3308
+    }
+  ]
 }

@@ -64,8 +64,21 @@ function ToolFrame({ tool, visible, selection }: { tool: Tool; visible: boolean;
     </section>;
 }
 
+type NativeSection = { id: string; label: string };
+const DEFAULT_NATIVE_SECTIONS: readonly NativeSection[] = [
+    { id: 'definitions', label: 'Definitions' },
+    { id: 'assets', label: 'Assets' },
+];
+
 /** Optional plugin entries join the native section tabs. All feature metadata comes from the plugin. */
-export function CacheEditorTools({ contentBase, selection, onReturn }: { contentBase?: string; selection: CacheDefinition | null; onReturn?: (mode: 'definitions' | 'assets') => void }) {
+export function CacheEditorTools({
+    contentBase, selection, onReturn, nativeSections = DEFAULT_NATIVE_SECTIONS,
+}: {
+    contentBase?: string;
+    selection: CacheDefinition | null;
+    onReturn?: (mode: string) => void;
+    nativeSections?: readonly NativeSection[];
+}) {
     const [tools, setTools] = useState<Tool[]>([]), [active, setActive] = useState<string | null>(null), [visited, setVisited] = useState<string[]>([]);
     const [container, setContainer] = useState<HTMLElement | null>(null), [nativeTabs, setNativeTabs] = useState<HTMLElement | null>(null), [top, setTop] = useState(60);
     const anchor = useRef<HTMLSpanElement>(null), toolbar = useRef<HTMLDivElement>(null);
@@ -120,11 +133,14 @@ export function CacheEditorTools({ contentBase, selection, onReturn }: { content
         const url = new URL(window.location.href); url.searchParams.set('tool', tool.id); url.searchParams.delete('tool-view');
         window.history.replaceState(window.history.state, '', url);
     };
-    const back = (mode: 'definitions' | 'assets') => {
+    const back = (mode: string) => {
         setActive(null); onReturn?.(mode);
         const url = new URL(window.location.href); url.searchParams.delete('tool'); url.searchParams.delete('tool-view');
+        if (mode === 'definitions') url.searchParams.delete('mode');
+        else url.searchParams.set('mode', mode);
         window.history.replaceState(window.history.state, '', url);
-        requestAnimationFrame(() => nativeTabs?.querySelectorAll<HTMLButtonElement>('button')[mode === 'assets' ? 1 : 0]?.focus());
+        const idx = Math.max(0, nativeSections.findIndex(section => section.id === mode));
+        requestAnimationFrame(() => nativeTabs?.querySelectorAll<HTMLButtonElement>('button')[idx]?.focus());
     };
     const buttons = tools.map(tool => <button type="button" role="tab" aria-selected={active === tool.id} aria-controls={`cache-tool-panel-${tool.id}`} key={tool.id} onClick={() => open(tool)} style={tabStyle(active === tool.id)}>{tool.label}</button>);
     return <>
@@ -132,8 +148,7 @@ export function CacheEditorTools({ contentBase, selection, onReturn }: { content
         {tools.length > 0 && nativeTabs ? createPortal(buttons, nativeTabs) : null}
         {tools.length > 0 && container && visited.length > 0 ? createPortal(<section data-cache-tool-overlay hidden={!active} aria-label="Cache editor tools" style={{ position: 'absolute', top, right: 0, bottom: 0, left: 0, display: active ? 'flex' : 'none', flexDirection: 'column', background: '#17181b', zIndex: 5 }}>
             <div ref={toolbar} role="tablist" aria-label="Cache editor sections" onKeyDown={tabKeys} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '6px 10px', borderBottom: '1px solid #caa95e42', background: '#121315' }}>
-                <button type="button" role="tab" aria-selected={false} onClick={() => back('definitions')} style={tabStyle()}>Definitions</button>
-                <button type="button" role="tab" aria-selected={false} onClick={() => back('assets')} style={tabStyle()}>Assets</button>
+                {nativeSections.map(section => <button type="button" role="tab" aria-selected={false} key={section.id} onClick={() => back(section.id)} style={tabStyle()}>{section.label}</button>)}
                 {buttons}
             </div>
             {tools.filter(tool => visited.includes(tool.id)).map(tool => <ToolFrame key={tool.id} tool={tool} visible={active === tool.id} selection={selection} />)}

@@ -104,6 +104,33 @@ export class ItemIconRenderer {
         return canvas;
     }
 
+    /**
+     * Renders an arbitrary already-lit drop `Model` + `ObjType` camera/outline settings directly
+     * to a 2D item icon canvas (used by Item Maker for custom items and unloaded `.dat` models).
+     */
+    renderModelToCanvas(
+        model: Model,
+        obj: Partial<ObjType>,
+        options: ItemIconRenderOptions = {},
+    ): HTMLCanvasElement | undefined {
+        const outline = (options.outline ?? 1) | 0;
+        const shadow = (options.shadow ?? 0) | 0;
+        const width = Math.max(ItemIconRenderer.OSRS_SPRITE_W, (options.width ?? 0) | 0);
+        const height = Math.max(ItemIconRenderer.OSRS_SPRITE_H, (options.height ?? 0) | 0);
+        const base = new Int32Array(width * height);
+        const zoomMultiplier = outline === 2 ? 1.04 : 1;
+        const modelPixels = this.renderModelSoftwareToPixels(model, obj as ObjType, width, height, {
+            zoomMultiplier,
+            projectionScale: 512,
+        });
+        this.blitTransBgAt(base, modelPixels);
+        const spr = SpritePixels.fromPixels(base, width, height);
+        if (outline >= 1) spr.outline(0x0000001);
+        if (outline >= 2) spr.outline(0xffffff);
+        if (shadow !== 0) spr.shadow(shadow | 0);
+        return this.pixelsToCanvas(spr.pixels, width, height);
+    }
+
     /** The plugin API and widgets share the same software item sprite renderer. */
     createSprite(itemId: number, quantity: number, outline: number, shadow: number, quantityMode: number, noted: boolean, scale: number): SpritePixels | undefined {
         const mode = this.normalizeQuantityMode(quantity, quantityMode);

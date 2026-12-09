@@ -19,7 +19,8 @@
     "DuelStaking": false,
     "PvpMode": false,
     "Quests": true,
-    "AdminPanel": true
+    "AdminPanel": true,
+    "Bestiary": true
   },
   "description": "",
   "experienceMultiplier": 100,

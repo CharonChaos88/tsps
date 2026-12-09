@@ -12,12 +12,13 @@ const http = require("node:http");
 const path = require("node:path");
 const Document = require("./Document.CacheEditor.cjs");
 const Assets = require("./Assets.CacheEditor.cjs");
+const CustomFiles = require("./CustomFiles.CacheEditor.cjs");
 const { createExtract } = require("./Extract.CacheEditor.cjs");
 
 /** Upload bodies: an animation folder is up to 1 MiB of files, as base64 in JSON. */
 const UPLOAD_LIMIT = 3 * 1024 * 1024;
 
-function createAuthoring(core, root) {
+function createAuthoring(core, root, api = null) {
   const snapshot = () => Document.snapshot(root);
   const extract = createExtract(core, root);
 
@@ -85,6 +86,18 @@ function createAuthoring(core, root) {
         const kind = query.get("kind") || "model";
         return send({ kind, entries: Assets.library(root, kind) });
       }
+      // Raw .dat bytes of a library model under data/models so the client can preview custom models not loaded in the cache.
+      if (route === "/library-model") {
+        if (request.method !== "GET") return notAllowed();
+        return send(Assets.libraryModelBytes(root, query.get("path")));
+      }
+      // Raw .dat bytes of an uploaded model asset (including ones uploaded since the last restart).
+      if (route === "/asset-bytes") {
+        if (request.method !== "GET") return notAllowed();
+        const kind = query.get("kind") || "model";
+        if (kind !== "model") throw Object.assign(new Error("Only model bytes can be read here"), { status: 400 });
+        return send(Assets.assetModelBytes(root, Number(query.get("id"))));
+      }
       // An asset written back to data/models/<folder>/ for Blender.
       if (route === "/assets/export") {
         if (request.method !== "POST") return notAllowed();
@@ -104,6 +117,34 @@ function createAuthoring(core, root) {
       if (route === "/animation-bodies") {
         if (request.method !== "GET") return notAllowed();
         return send(await extract.bodies(query.get("id")));
+      }
+      // Strictly adds to or overwrites server/data/definitions/custom-items.json (never touches the OSRS cache).
+      if (route === "/custom-items") {
+        if (request.method === "GET") return send(CustomFiles.snapshotItems(root));
+        if (request.method !== "POST") return notAllowed();
+        const payload = await bodyOf(request, 1024 * 1024);
+        const result = CustomFiles.saveItem(core, root, payload);
+        api?.emitCustomEvent?.("cache-editor:custom-items-saved", { items: result.items });
+        return send(result);
+      }
+      // Overwrites regular OSRS item gameplay & weapon effects directly in server/data/definitions/item-gameplay.json.
+      if (route === "/item-gameplay") {
+        if (request.method === "GET") {
+          const rawId = query.get("id");
+          return send(CustomFiles.snapshotItemGameplay(root, rawId !== null && rawId !== "" ? Number(rawId) : null));
+        }
+        if (request.method !== "POST") return notAllowed();
+        const payload = await bodyOf(request, 1024 * 1024);
+        const result = CustomFiles.saveRegularItemGameplay(core, root, payload);
+        api?.emitCustomEvent?.("cache-editor:item-gameplay-saved", { id: result.saved.id, effects: result.saved.effects ?? [] });
+        return send(result);
+      }
+      // Strictly adds to or overwrites server/data/definitions/custom-npcs.json (never touches the OSRS cache).
+      if (route === "/custom-npcs") {
+        if (request.method === "GET") return send(CustomFiles.snapshotNpcs(root));
+        if (request.method !== "POST") return notAllowed();
+        const payload = await bodyOf(request, 1024 * 1024);
+        return send(CustomFiles.saveNpc(core, root, payload));
       }
       if (route !== "/definitions") {
         response.writeHead(404);
@@ -125,11 +166,11 @@ function createAuthoring(core, root) {
   return { handle, snapshot };
 }
 
-function startup(apiCore) {
+function startup(api) {
   // Opening a write service is an explicit local development choice.
   if (process.env.CACHE_EDITOR_ENABLED !== "1" || process.env.BROWSER_HOST === "1") return;
   const root = path.resolve(__dirname, "../../..");
-  const { handle } = createAuthoring(apiCore, root);
+  const { handle } = createAuthoring(api.core, root, api);
   const port = Number(process.env.WEBSOCKET_PORT || 43594) + 1101;
   const server = http.createServer(handle);
   server.on("error", (error) => console.error("[cache-editor] Local saving unavailable:", error.message));
@@ -140,7 +181,7 @@ module.exports = {
   name: "CacheEditorAuthoring",
   description: "Opens a loopback-only writable service for the cache editor that saves overlay rows and uploads, imports the Blender add-ons' exports and extracts cache models, animations and graphics, only when explicitly enabled for local development.",
   register(api) {
-    api.onServerStartup(startup.bind(null, api.core));
+    api.onServerStartup(startup.bind(null, api));
   },
   createAuthoring,
 };

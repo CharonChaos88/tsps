@@ -1710,6 +1710,7 @@ export interface PluginCoreApi {
   Appearance: any;
   Direction: any;
   Equipment: any;
+  EquipmentType: typeof import("../game/model/EquipmentType").EquipmentType;
   Bank: any;
   Inventory: any;
   PlayerStatus: any;
@@ -1804,6 +1805,7 @@ export interface PluginCoreApi {
   PathFinder: any;
   RsmodRouteFinding: any;
   NpcDefinition: any;
+  NpcDefinitionLoader: typeof import("../game/definition/loader/impl/NpcDefinitionLoader").NpcDefinitionLoader;
   NpcSpawnDefinition: any;
   ObjectDefinition: any;
   MagicSpellbook: any;

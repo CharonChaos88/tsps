@@ -6,12 +6,17 @@ import { buildModelRecolorPairs, createPreviewRenderer, previewModels, previewSp
 import { LocModelType } from "../../rs/config/loctype/LocModelType";
 import "./CacheEditor.css";
 import { CacheEditorTools } from "./CacheEditorTools";
+import { CustomMakers, useModelBytesCache } from "./CustomMakers";
+import { ItemIcon } from "./ItemIcon";
+import { ITEM_CATEGORY_LABELS, type ItemCategory, type ModelSlotRef } from "./MakerModel";
+import { CustomItemRegistry } from "../items/CustomItemRegistry";
+import { CustomModelRegistry } from "../items/CustomModelRegistry";
 import {
     type AssetKind, type AssetListing, type AssetRow,
     type CacheDefinition, type CacheField, type CacheKind, type CacheLink,
     type AnimationBodies, type ExtractDetails, type LibraryEntry, type NpcAnimations, type AnimationRow,
     formatFieldValue, parseFieldValue, initialOverrides, assetsPath, authoringBase, draftProblems, fieldsPath, inspectPath, kindsPath, labelRef, linksByField, searchPath,
-    hexToPackedHsl, packedHslToHex, supportsModelRecolor,
+    hexToPackedHsl, packedHslToHex, supportsModelRecolor, assetBytesPath, base64ToInt8Array, libraryModelPath,
     isFolderKind, definitionKindOf, folderUpload, canExtract, extractPath, libraryPath, npcAnimationsPath, animationBodiesPath, folderNameOf,
 } from "./CacheEditorModel";
 
@@ -37,7 +42,7 @@ function SpriteAssetPreview({ id, name, revision }: { id: number; name: string; 
 }
 
 type Tab = "values" | "recolors" | "preview" | "extract" | "animations" | "links" | "used" | "transforms";
-type CacheSearchHit = { kind: string; id: number; name: string | null; custom?: boolean };
+type CacheSearchHit = { kind: string; id: number; name: string | null; custom?: boolean; category?: ItemCategory; hasStats?: boolean };
 
 type Editing = {
     kind: string;
@@ -77,10 +82,47 @@ const readBase64 = (file: File) => new Promise<string>((resolve, reject) => {
     reader.readAsDataURL(file);
 });
 
+type EditorMode = "definitions" | "assets" | "npc-maker" | "item-maker";
+
+const NATIVE_SECTIONS: ReadonlyArray<{ id: EditorMode; label: string }> = [
+    { id: "definitions", label: "Definitions" },
+    { id: "assets", label: "Assets" },
+    { id: "npc-maker", label: "NPC Maker" },
+    { id: "item-maker", label: "Item Maker" },
+];
+
+function initialEditorMode(): EditorMode {
+    try {
+        const param = new URLSearchParams(window.location.search).get("mode");
+        if (param === "assets" || param === "npc-maker" || param === "item-maker") return param;
+    } catch { /* non-browser */ }
+    return "definitions";
+}
+
 export function CacheEditor({ client }: { client?: OsrsClient }) {
     const [kinds, setKinds] = useState<CacheKind[]>([]);
-    // Two axes: definitions (config archives) and assets (cache indices: models, sprites, textures).
-    const [mode, setMode] = useState<"definitions" | "assets">("definitions");
+    // Native sections: definitions, assets, and the dedicated NPC/Item makers.
+    const [mode, setModeState] = useState<EditorMode>(initialEditorMode);
+    const [makerSidebarHost, setMakerSidebarHost] = useState<HTMLDivElement | null>(null);
+    const [pendingMakerModel, setPendingMakerModel] = useState<ModelSlotRef | null>(null);
+    const modelCache = useModelBytesCache();
+    // Asset model preview (for cache models, uploaded models before restart, and unloaded data/models/*.dat).
+    const [assetPreview, setAssetPreview] = useState<{ label: string; ref: ModelSlotRef; previewId: number | null; note?: string } | null>(null);
+    const assetCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const assetRendererRef = useRef<PreviewRenderer | null>(null);
+    const assetDragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
+    const [assetView, setAssetView] = useState({ yaw: 0, pitch: 0, zoom: 1 });
+    const [assetPreviewError, setAssetPreviewError] = useState<string | null>(null);
+
+    const setMode = useCallback((next: EditorMode) => {
+        setModeState(next);
+        try {
+            const url = new URL(window.location.href);
+            if (next === "definitions") url.searchParams.delete("mode");
+            else url.searchParams.set("mode", next);
+            window.history.replaceState(window.history.state, "", url);
+        } catch { /* ignore */ }
+    }, []);
     const [assetKind, setAssetKind] = useState<AssetKind>("model");
     const [assets, setAssets] = useState<AssetListing | null>(null);
     const [uploadName, setUploadName] = useState("");
@@ -219,6 +261,25 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
         return () => { cancelled = true; };
     }, [client, clientReady, contentBase]);
 
+    // Lazily register custom-items.json entries when a custom item (>= 50000) appears in Definitions search
+    // so its drop model renders as its default item icon picture without adding mount-time network traffic.
+    useEffect(() => {
+        if (!contentBase || !clientReady || !client) return;
+        const missingCustomItem = hits.some((hit) => hit.kind === "item" && hit.id >= 50000 && !CustomItemRegistry.has(hit.id));
+        if (!missingCustomItem) return;
+        let cancelled = false;
+        void fetchContent("/api/custom-items")
+            .then((rows) => {
+                if (cancelled || !Array.isArray(rows) || !rows.length) return;
+                loadFromPayload({ gamemodeId: "server", datasets: [{ key: "customItems", rows }] });
+                const loaders = client as unknown as Record<string, { clearCache?: () => void } | undefined>;
+                for (const name of ["objTypeLoader", "objModelLoader"]) loaders[name]?.clearCache?.();
+                setCustomContent((current) => current + 1);
+            })
+            .catch(() => {});
+        return () => { cancelled = true; };
+    }, [client, clientReady, contentBase, hits]);
+
     /** The element on screen: a cache definition, or the one being edited with its overrides applied. */
     const shown = useMemo<CacheDefinition | null>(() => {
         if (!editing) return definition;
@@ -311,12 +372,77 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
             setError(null);
             setUploadName("");
             setReplaceTarget(null);
+            if (body.asset.kind === "model" && typeof payload.data === "string") {
+                try {
+                    const bytes = base64ToInt8Array(payload.data);
+                    modelCache.registerAssetBytes(body.asset.id, bytes);
+                    CustomModelRegistry.register({ id: body.asset.id, data: payload.data });
+                    setCustomContent((current) => current + 1);
+                } catch { /* ignore */ }
+            }
             await loadAssets();
             await load(`/api/cache-kinds`).then((kindsBody) => kindsBody?.kinds && setKinds(kindsBody.kinds.filter((entry: CacheKind) => entry.usable !== false)));
         } catch (failure) {
             setError(String((failure as Error).message ?? failure));
         }
-    }, [assetKind, callAuthoring, load, loadAssets, replaceTarget]);
+    }, [assetKind, callAuthoring, load, loadAssets, modelCache, replaceTarget]);
+
+    /** Preview any model from Assets: cache archive, uploaded asset (even before restart), or unloaded data/models/*.dat. */
+    const openAssetModelPreview = useCallback(async (ref: ModelSlotRef, labelText: string) => {
+        setAssetView({ yaw: 0, pitch: 0, zoom: 1 });
+        setAssetPreviewError(null);
+        setAssetPreview({ label: labelText, ref, previewId: null, note: "Loading model bytes…" });
+        try {
+            if (ref.source === "cache") {
+                setAssetPreview({ label: labelText, ref, previewId: ref.id });
+                return;
+            }
+            if (ref.source === "asset") {
+                if (!CustomModelRegistry.get(ref.id) && !modelCache.extraModels.has(ref.id)) {
+                    const body = await callAuthoring(assetBytesPath("model", ref.id));
+                    const bytes = base64ToInt8Array(body.data);
+                    modelCache.registerAssetBytes(ref.id, bytes);
+                    try { CustomModelRegistry.register({ id: ref.id, data: body.data }); } catch { /* ignore */ }
+                }
+                setAssetPreview({ label: labelText, ref, previewId: ref.id, note: "Uploaded custom model asset" });
+                return;
+            }
+            const body = await callAuthoring(libraryModelPath(ref.path));
+            const bytes = base64ToInt8Array(body.data);
+            const virtualId = modelCache.registerLibraryBytes(ref.path, bytes);
+            if (body.stored) modelCache.registerAssetBytes(body.stored, bytes);
+            setAssetPreview({
+                label: labelText,
+                ref: { ...ref, storedId: body.stored ?? null },
+                previewId: virtualId,
+                note: body.stored ? `Imported as model asset #${body.stored}` : "Not loaded in cache — previewing directly from server/data/models",
+            });
+        } catch (failure) {
+            setAssetPreview({ label: labelText, ref, previewId: null });
+            setAssetPreviewError(String((failure as Error).message ?? failure));
+        }
+    }, [callAuthoring, modelCache]);
+
+    useEffect(() => {
+        if (mode !== "assets" || !assetPreview || !assetCanvasRef.current) return;
+        const canvas = assetCanvasRef.current;
+        if (assetPreview.previewId === null) {
+            canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+            return;
+        }
+        if (!client) { setAssetPreviewError("No client attached, so the model renderer is unavailable"); return; }
+        if (!clientReady) { setAssetPreviewError("Waiting for the cache to load…"); return; }
+        assetRendererRef.current ??= createPreviewRenderer(client);
+        setAssetPreviewError(assetRendererRef.current.draw(canvas, {
+            kind: "model",
+            id: assetPreview.previewId,
+            spec: { modelIds: [assetPreview.previewId], direct: true },
+            extraModels: modelCache.extraModels,
+            yaw: assetView.yaw,
+            pitch: assetView.pitch,
+            zoom: assetView.zoom,
+        }, 340));
+    }, [assetPreview, assetView, client, clientReady, mode, modelCache.extraModels]);
 
     /** Upload lives here, with the assets, because an asset is what an upload creates. */
     const upload = useCallback(async (file: File) => {
@@ -711,8 +837,26 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
         if (!shown) return null;
         if (shown.kind === "seq") return bodyId === null ? null : { modelIds: [], sequenceId: shown.id, sequenceFrame: frame };
         const own = previewSpec(shown, shown.kind, frame);
-        return own && shown.kind === "npc" && previewSeq !== null ? { ...own, sequenceId: previewSeq, sequenceFrame: frame } : own;
-    }, [bodyId, shown, frame, previewSeq]);
+        if (!own) return null;
+        const withSeq = shown.kind === "npc" && previewSeq !== null ? { ...own, sequenceId: previewSeq, sequenceFrame: frame } : own;
+        if (!editing) return withSeq;
+        const vals = shown.values ?? {};
+        const numArr = (value: unknown) => (Array.isArray(value) ? value.map((v) => Number(v) || 0) : undefined);
+        const intVal = (value: unknown) => (Number.isInteger(value) ? (value as number) : undefined);
+        return {
+            ...withSeq,
+            direct: shown.kind === "npc" || shown.kind === "item",
+            recolorFrom: numArr(vals.recolorFrom),
+            recolorTo: numArr(vals.recolorTo),
+            retextureFrom: numArr(vals.retextureFrom),
+            retextureTo: numArr(vals.retextureTo),
+            resizeX: intVal(vals.resizeX),
+            resizeY: intVal(vals.resizeY),
+            resizeZ: intVal(vals.resizeZ),
+            widthScale: intVal(vals.widthScale),
+            heightScale: intVal(vals.heightScale),
+        };
+    }, [bodyId, editing, shown, frame, previewSeq]);
     const drawKind = shown?.kind === "seq" ? "npc" : shown?.kind ?? "";
     const drawId = shown?.kind === "seq" ? bodyId ?? 0 : shown?.id ?? 0;
     // customContent: a custom animation counts its frames once its rows are loaded.
@@ -801,7 +945,16 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                     <strong>Cache editor</strong>
                 </div>
                 <p className="cache-editor-header-copy">Inspect, preview, and author cache definitions.</p>
-                <CacheEditorTools contentBase={contentBase} selection={shown} onReturn={(next) => { setMode(next); if (next === "assets") void loadAssets(); }} />
+                <CacheEditorTools
+                    contentBase={contentBase}
+                    selection={shown}
+                    nativeSections={NATIVE_SECTIONS}
+                    onReturn={(next) => {
+                        const target: EditorMode = next === "assets" || next === "npc-maker" || next === "item-maker" ? next : "definitions";
+                        setMode(target);
+                        if (target === "assets") void loadAssets();
+                    }}
+                />
                 <div className={`cache-editor-connection ${contentBase ? "is-configured" : "is-waiting"}`} aria-live="polite">
                     <span className="cache-editor-connection-dot" />
                     {contentBase ? "Client endpoint configured" : "Waiting for client"}
@@ -811,7 +964,14 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                 <div className="cache-editor-mode-tabs" role="tablist" aria-label="Cache editor sections" style={styles.bar}>
                     <button type="button" role="tab" aria-selected={mode === "definitions"} style={styles.tab(mode === "definitions")} onClick={() => setMode("definitions")}>Definitions</button>
                     <button type="button" role="tab" aria-selected={mode === "assets"} style={styles.tab(mode === "assets")} onClick={() => { setMode("assets"); void loadAssets(); }}>Assets</button>
+                    <button type="button" role="tab" aria-selected={mode === "npc-maker"} style={styles.tab(mode === "npc-maker")} onClick={() => setMode("npc-maker")}>NPC Maker</button>
+                    <button type="button" role="tab" aria-selected={mode === "item-maker"} style={styles.tab(mode === "item-maker")} onClick={() => setMode("item-maker")}>Item Maker</button>
                 </div>
+                <div
+                    ref={setMakerSidebarHost}
+                    className="maker-sidebar-host"
+                    style={{ display: mode === "npc-maker" || mode === "item-maker" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}
+                />
                 {mode === "assets" ? (
                     <>
                         <div className="cache-editor-section-heading">
@@ -891,6 +1051,11 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                                             <button type="button" className="cache-editor-rename-button" style={{ ...styles.input, marginLeft: 6, padding: "0 8px" }} onClick={() => void storeAsset({ library: entry.path, ...(uploadName ? { name: uploadName } : {}) })}>
                                                 {replaceTarget !== null ? `Replace ${replaceTarget}` : "Import"}
                                             </button>
+                                            {assetKind === "model" ? (
+                                                <button type="button" className="cache-editor-rename-button" style={{ ...styles.input, marginLeft: 6, padding: "0 8px" }} onClick={() => void openAssetModelPreview({ source: "library", path: entry.path, name: entry.name, storedId: entry.stored ?? null }, entry.path)}>
+                                                    Preview
+                                                </button>
+                                            ) : null}
                                         </div>
                                     </div>
                                 ))}
@@ -914,6 +1079,9 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                                             const next = window.prompt("Rename asset", asset.name);
                                             if (next) void rename(asset, next);
                                         }}>Rename</button>
+                                        {asset.kind === "model" ? (
+                                            <button type="button" className="cache-editor-rename-button" style={{ ...styles.input, marginLeft: 6, padding: "0 8px" }} title="View this custom model in 3D (even before server restart)" onClick={() => void openAssetModelPreview({ source: "asset", id: asset.id, name: asset.name }, `model ${asset.id} (${asset.name})`)}>Preview</button>
+                                        ) : null}
                                         {asset.kind !== "sprite" ? <button type="button" className="cache-editor-rename-button" style={{ ...styles.input, marginLeft: 6, padding: "0 8px" }} title="Write its files into data/models for Blender" onClick={() => void exportAsset(asset)}>Export</button> : null}
                                         {definitionKindOf(asset.kind) ? (
                                             <button type="button" className="cache-editor-rename-button" style={{ ...styles.input, marginLeft: 6, padding: "0 8px" }} title="Inspect and preview it (after a restart, once the server has loaded it)" onClick={() => { setMode("definitions"); void inspect(definitionKindOf(asset.kind)!, asset.id); }}>Inspect</button>
@@ -925,6 +1093,9 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                             {(assets?.cache ?? []).map((id) => (
                                 <div key={id} className="cache-editor-asset-row" style={styles.row(false)}>
                                     <span className="cache-editor-mono">{assetKind} {id}</span> <span className="cache-editor-source-badge">Cache</span>
+                                    {assetKind === "model" ? (
+                                        <button type="button" className="cache-editor-rename-button" style={{ ...styles.input, marginLeft: 6, padding: "0 8px" }} onClick={() => void openAssetModelPreview({ source: "cache", id }, `cache model ${id}`)}>Preview</button>
+                                    ) : null}
                                 </div>
                             ))}
                             {assets && assets.total === 0 ? <div className="cache-editor-empty-list">No assets found for this type.</div> : null}
@@ -976,9 +1147,10 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                 {mode === "definitions" ? <div className="cache-editor-results-list" style={styles.list} aria-label="Definition search results">
                     {hits.map((hit) => (
                         <button type="button" key={`${hit.kind}:${hit.id}`} className={`cache-editor-result ${shown?.kind === hit.kind && shown?.id === hit.id ? "is-selected" : ""}`} style={styles.row(shown?.kind === hit.kind && shown?.id === hit.id)} onClick={() => void inspect(hit.kind, hit.id)}>
-                            <span className="cache-editor-result-type">{hit.kind}</span>
-                            <span className="cache-editor-result-id">{hit.id}</span>
+                            {hit.kind === "item" ? <ItemIcon client={client} clientReady={clientReady} itemId={hit.id} refreshKey={customContent} size={22} /> : <span className="cache-editor-result-type">{hit.kind}</span>}
+                            <span className="cache-editor-result-id">#{hit.id}</span>
                             <span className="cache-editor-result-name">{hit.name ?? <em>Unnamed</em>}</span>
+                            {hit.kind === "item" && hit.category ? <span className={`maker-category-pill is-${hit.category}`}>{ITEM_CATEGORY_LABELS[hit.category]}</span> : null}
                             {hit.custom ? <span className="cache-editor-source-badge">Custom</span> : null}
                         </button>
                     ))}
@@ -987,6 +1159,70 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
             </div>
 
             <main className="cache-editor-main" style={styles.main}>
+                {mode === "npc-maker" || mode === "item-maker" ? (
+                    <CustomMakers
+                        kind={mode === "npc-maker" ? "npc" : "item"}
+                        authoring={authoring}
+                        contentBase={contentBase}
+                        client={client}
+                        clientReady={clientReady}
+                        kinds={kinds}
+                        modelCache={modelCache}
+                        initialModel={pendingMakerModel}
+                        onInitialModelConsumed={() => setPendingMakerModel(null)}
+                        sidebarHost={makerSidebarHost}
+                        onSaved={() => {
+                            void load(kindsPath()).then((kindsBody) => kindsBody?.kinds && setKinds(kindsBody.kinds.filter((entry: CacheKind) => entry.usable !== false)));
+                        }}
+                    />
+                ) : mode === "assets" && assetPreview ? (
+                    <div className="maker-asset-preview-page">
+                        <div className="cache-editor-detail-header" style={styles.bar}>
+                            <div className="cache-editor-current-definition">
+                                <span className="cache-editor-eyebrow">ASSET MODEL PREVIEW</span>
+                                <strong>{assetPreview.label}</strong>
+                                <span className="cache-editor-definition-meta">{assetPreview.note ?? "Live 3D model preview"}</span>
+                            </div>
+                            <div className="maker-header-actions">
+                                <button type="button" className="cache-editor-create-button" style={styles.input} onClick={() => { setPendingMakerModel(assetPreview.ref); setMode("npc-maker"); }}>Use in NPC Maker</button>
+                                <button type="button" className="cache-editor-create-button" style={styles.input} onClick={() => { setPendingMakerModel(assetPreview.ref); setMode("item-maker"); }}>Use in Item Maker</button>
+                                <button type="button" className="cache-editor-secondary-button" style={styles.input} onClick={() => setAssetPreview(null)}>Close</button>
+                            </div>
+                        </div>
+                        <div className="cache-editor-detail-body" style={styles.body}>
+                            {assetPreviewError ? <p className="cache-editor-preview-warning" style={{ color: "#c9b06a" }}>{assetPreviewError}</p> : null}
+                            <canvas
+                                ref={assetCanvasRef}
+                                className="cache-editor-preview-canvas"
+                                width={340}
+                                height={340}
+                                style={{ width: 340, height: 340, background: "#0b0d11", border: "1px solid #262a33", cursor: "grab", touchAction: "none" }}
+                                onPointerDown={(event) => { assetDragRef.current = { x: event.clientX, y: event.clientY, yaw: assetView.yaw, pitch: assetView.pitch }; event.currentTarget.setPointerCapture(event.pointerId); }}
+                                onPointerMove={(event) => {
+                                    const drag = assetDragRef.current;
+                                    if (!drag) return;
+                                    setAssetView((current) => ({
+                                        ...current,
+                                        yaw: drag.yaw + (event.clientX - drag.x) * 0.6,
+                                        pitch: Math.max(-80, Math.min(80, drag.pitch + (event.clientY - drag.y) * 0.6)),
+                                    }));
+                                }}
+                                onPointerUp={(event) => { assetDragRef.current = null; event.currentTarget.releasePointerCapture?.(event.pointerId); }}
+                                onPointerCancel={() => { assetDragRef.current = null; }}
+                                onWheel={(event) => {
+                                    event.preventDefault();
+                                    const factor = event.deltaY > 0 ? 0.9 : 1.1;
+                                    setAssetView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * factor)) }));
+                                }}
+                                onDoubleClick={() => setAssetView({ yaw: 0, pitch: 0, zoom: 1 })}
+                            />
+                            <div style={{ marginTop: 8, display: "flex", gap: 8, alignItems: "center", color: "#7f8899" }}>
+                                <span>drag to orbit · wheel to zoom · double-click to reset</span>
+                                <button type="button" className="cache-editor-secondary-button" style={styles.input} onClick={() => setAssetView({ yaw: 0, pitch: 0, zoom: 1 })}>reset view</button>
+                            </div>
+                        </div>
+                    </div>
+                ) : (<>
                 <div className="cache-editor-detail-header" style={styles.bar}>
                     <button type="button" className="cache-editor-back-button" style={styles.input} aria-label="Go back to the previous definition" title="Go back" disabled={history.length === 0} onClick={() => { const previous = history.at(-1); if (previous) { setHistory((entries) => entries.slice(0, -1)); void inspect(previous.kind, previous.id, false); } }}>←</button>
                     <div className="cache-editor-current-definition">
@@ -1418,6 +1654,7 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                         </div>
                     </footer>
                 ) : null}
+                </>)}
             </main>
         </div>
     );

@@ -304,7 +304,7 @@ test("the read-only content endpoints serve what the MCP tools serve", () => {
   assert.equal(Catalog.name, "CacheEditorCatalog");
   const api = { core, registerContentEndpoint: (name, handler) => endpoints.set(name, handler), onServerStartup: () => {}, onPlayerLogin: () => {} };
   Catalog.register(api);
-  assert.deepEqual([...endpoints.keys()].sort(), ["cache-assets", "cache-custom-models", "cache-editor-tools", "cache-fields", "cache-inspect", "cache-kinds", "cache-search", "cache-used-by"]);
+  assert.deepEqual([...endpoints.keys()].sort(), ["cache-assets", "cache-custom-models", "cache-editor-tools", "cache-fields", "cache-gameplay", "cache-inspect", "cache-kinds", "cache-search", "cache-special-weapons", "cache-used-by", "custom-npcs"]);
 
   const kinds = endpoints.get("cache-kinds")(new URLSearchParams(), []);
   assert.ok(kinds.kinds.some((entry) => entry.kind === "loc" && entry.count > 1000));
@@ -896,4 +896,366 @@ test("PNG sprites reject repeated headers, bad chunk boundaries and oversized in
   const bomb = Buffer.concat([small.subarray(0, 8), chunk("IHDR", header),
     chunk("IDAT", deflateSync(Buffer.alloc(1024 * 1024))), chunk("IEND", Buffer.alloc(0))]);
   assert.throws(() => Assets.decodeSprite(bomb), /could not be decoded/);
+});
+
+test("WorldAdmin shortcuts expose NPC Maker and Item Maker, and cache-gameplay reads item and NPC metadata", () => {
+  const { ItemDefinition } = require("../dist/game/definition/ItemDefinition");
+  const { EquipmentType } = require("../dist/game/model/EquipmentType");
+  const { WeaponInterfaces } = require("../dist/game/content/combat/WeaponInterfaces");
+  const { CombatSpecial } = require("../dist/game/content/combat/CombatSpecial");
+  const { CombatType } = require("../dist/game/content/combat/CombatType");
+  const event = { tools: [] };
+  Catalog._test.worldAdminShortcuts(event);
+  assert.deepEqual(event.tools.map((t) => ({ id: t.id, mode: t.params.mode })), [
+    { id: "npc-maker", mode: "npc-maker" },
+    { id: "item-maker", mode: "item-maker" },
+  ]);
+
+  const fullCore = { ...core, ItemDefinition, NpcDefinition, EquipmentType, WeaponInterfaces, CombatSpecial, CombatType };
+  const whip = Catalog._test.describeGameplay(fullCore, "item", 4151);
+  assert.equal(whip.kind, "item");
+  assert.equal(whip.id, 4151);
+  assert.equal(whip.name, "Abyssal whip");
+  assert.equal(whip.bonuses.length, 14);
+  assert.equal(whip.requirements.length, 24);
+  assert.ok(whip.weaponInterfaces.length > 5, "returns selectable weapon interfaces");
+
+  const goblin = Catalog._test.describeGameplay(fullCore, "npc", 3028);
+  assert.equal(goblin.kind, "npc");
+  assert.ok(["MELEE", "RANGED", "MAGIC"].includes(goblin.attackType));
+  assert.throws(() => Catalog._test.describeGameplay(fullCore, "loc", 1), /only available for item and npc/);
+
+  // Display-name search with spaces and numeric IDs finds weapons directly and classifies item categories.
+  const byDisplay = Inspect.search(core, { kind: "item", text: "Abyssal whip", limit: 10 });
+  assert.ok(byDisplay.some((hit) => hit.id === 4151 && hit.name === "Abyssal whip" && hit.category === "weapon"), "matches weapon by display name with spaces and tags weapon category");
+  const byNumeric = Inspect.search(core, { kind: "item", text: "4151", limit: 10 });
+  assert.equal(byNumeric[0].id, 4151, "matches weapon by exact ID");
+  assert.equal(byNumeric[0].category, "weapon");
+  assert.equal(Inspect.classifyItem(core, 385).category, "consumable", "Shark is classified as consumable");
+  assert.equal(Inspect.classifyItem(core, 1127).category, "gear", "Rune platebody is classified as gear");
+  assert.equal(Inspect.classifyItem(core, 892).category, "ammo", "Rune arrow is classified as ammo");
+  assert.equal(Inspect.classifyItem(core, 995).category, "item", "Coins are classified as general item");
+
+  // Special weapons list is sorted by weapon name and filters by name or ID.
+  const fakeCombatSpecial = {
+    all: () => [
+      { getId: () => "dragon_dagger", getIdentifiers: () => [1215, 5698], getDrainAmountForWeaponId: () => 25 },
+      { getId: () => "abyssal_whip", getIdentifiers: () => [4151], getDrainAmountForWeaponId: () => 50 },
+    ],
+  };
+  const specialCore = { ...fullCore, CombatSpecial: fakeCombatSpecial };
+  const allSpecials = Catalog._test.listSpecialWeapons(specialCore, "");
+  assert.deepEqual(allSpecials.weapons.map((w) => w.name), ["Abyssal whip", "Dragon dagger", "Dragon dagger(p++)"]);
+  assert.deepEqual(Catalog._test.listSpecialWeapons(specialCore, "dragon").weapons.map((w) => w.id), [1215, 5698]);
+  assert.deepEqual(Catalog._test.listSpecialWeapons(specialCore, "5698").weapons.map((w) => w.name), ["Dragon dagger(p++)"]);
+});
+
+test("maker gameplay saves, validates, removes, and applies base-item inheritance and NPC combat overrides", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const { ItemDefinition } = require("../dist/game/definition/ItemDefinition");
+  const { EquipmentType } = require("../dist/game/model/EquipmentType");
+  const { WeaponInterfaces } = require("../dist/game/content/combat/WeaponInterfaces");
+  const { CombatType } = require("../dist/game/content/combat/CombatType");
+  const fullCore = { ...core, ItemDefinition, NpcDefinition, NpcDefinitionLoader, EquipmentType, WeaponInterfaces, CombatType };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cache-editor-maker-"));
+  const initial = Document.snapshot(root);
+  try {
+    const itemId = 54321;
+    const npcId = 54322;
+    const savedItem = Document.save(fullCore, root, {
+      revision: initial.revision,
+      row: {
+        kind: "item",
+        id: itemId,
+        baseId: 4151,
+        fields: {
+          name: "Custom abyssal blade",
+          examine: "Forged in Item Maker.",
+          wearPos: 3,
+          zoom2d: 1600,
+          inventoryActions: [null, "Wield", null, null, "Drop"],
+          groundActions: [null, null, "Take", null, null],
+          params: { "1": 95, "10": 88, "14": 4 },
+        },
+      },
+      gameplay: {
+        equipmentType: "WEAPON",
+        weaponInterface: "WHIP",
+        doubleHanded: false,
+        stackable: false,
+        tradeable: true,
+        dropable: true,
+        sellable: true,
+        value: 250000,
+        highAlch: 150000,
+        lowAlch: 100000,
+        attackSpeed: 4,
+        bonuses: [0, 95, 0, 0, 0, 0, 0, 0, 0, 0, 88, 0, 0, 2],
+        requirements: [75, ...Array(23).fill(0)],
+      },
+    });
+    assert.equal(savedItem.rows.length, 1);
+    assert.equal(savedItem.gameplay[`item:${itemId}`].weaponInterface, "WHIP");
+
+    const savedNpc = Document.save(fullCore, root, {
+      revision: savedItem.revision,
+      row: {
+        kind: "npc",
+        id: npcId,
+        baseId: 1,
+        fields: { name: "Custom guardian", combatLevel: 120, hitpoints: 200, actions: [null, "Attack", null, null, null] },
+      },
+      gameplay: { maxHit: 28, attackType: "MAGIC", attackSpeed: 5, aggressive: true },
+    });
+    assert.equal(savedNpc.rows.length, 2);
+
+    // Invalid gameplay is rejected before writing.
+    assert.throws(() => Document.save(fullCore, root, {
+      revision: savedNpc.revision,
+      row: { kind: "npc", id: npcId, baseId: 1, fields: { name: "Bad" } },
+      gameplay: { maxHit: 999999 },
+    }), /maxHit must be an integer/);
+
+    Document.apply(fullCore, root);
+    const appliedCount = Document.applyGameplay(fullCore, root);
+    assert.equal(appliedCount, 2);
+    const itemDef = ItemDefinition.forId(itemId);
+    assert.equal(itemDef.getName(), "Custom abyssal blade");
+    assert.equal(itemDef.getHighAlchValue(), 150000);
+    assert.equal(itemDef.getBonuses()[1], 95);
+    assert.equal(itemDef.getBonuses()[10], 88);
+    assert.equal(itemDef.getRequirements()[0], 75);
+    assert.equal(itemDef.getWeaponInterface(), WeaponInterfaces.WHIP);
+
+    // Removing deletes both the row and its gameplay entry.
+    const afterRemove = Document.save(fullCore, root, {
+      revision: savedNpc.revision,
+      remove: { kind: "item", id: itemId },
+    });
+    assert.equal(afterRemove.rows.length, 1);
+    assert.equal(afterRemove.gameplay?.[`item:${itemId}`], undefined);
+  } finally {
+    CacheDefinitions.registerCustomDefinitions([], "cache-editor");
+    ItemDefinition.invalidateCache(54321);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("authoring serves raw bytes for unloaded library models and freshly uploaded model assets", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const http = require("node:http");
+  const { createAuthoring } = require("../plugins/tools/cache-editor/Authoring.CacheEditor.plugin.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cache-editor-bytes-"));
+  const sample = path.join(__dirname, "..", "data", "models", "dragonic-katana", "drop.dat");
+  fs.mkdirSync(path.join(root, "data", "models", "sample"), { recursive: true });
+  fs.copyFileSync(sample, path.join(root, "data", "models", "sample", "drop.dat"));
+  const { handle } = createAuthoring(core, root);
+  const server = http.createServer(handle);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const origin = `http://localhost:${process.env.PORT || 3000}`;
+  try {
+    const libRes = await fetch(`${base}/library-model?path=${encodeURIComponent("sample/drop.dat")}`, { headers: { Origin: origin } });
+    assert.equal(libRes.status, 200);
+    const libBody = await libRes.json();
+    assert.equal(libBody.path, "sample/drop.dat");
+    assert.equal(libBody.stored, null, "not imported yet");
+    assert.ok(Buffer.from(libBody.data, "base64").equals(fs.readFileSync(sample)));
+
+    // Path traversal is refused.
+    const badRes = await fetch(`${base}/library-model?path=${encodeURIComponent("../../package.json")}`, { headers: { Origin: origin } });
+    assert.equal(badRes.status, 400);
+
+    // Import it, then read its asset bytes directly (without needing a server restart).
+    const imported = await fetch(`${base}/assets`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "model", library: "sample/drop.dat" }),
+    }).then((r) => r.json());
+    const assetRes = await fetch(`${base}/asset-bytes?kind=model&id=${imported.asset.id}`, { headers: { Origin: origin } });
+    assert.equal(assetRes.status, 200);
+    const assetBody = await assetRes.json();
+    assert.equal(assetBody.id, imported.asset.id);
+    assert.ok(Buffer.from(assetBody.data, "base64").equals(fs.readFileSync(sample)));
+  } finally {
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("custom-items and custom-npcs routes strictly write custom-items.json and custom-npcs.json without touching cache-editor definitions", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const http = require("node:http");
+  const CustomFiles = require("../plugins/tools/cache-editor/CustomFiles.CacheEditor.cjs");
+  const { createAuthoring } = require("../plugins/tools/cache-editor/Authoring.CacheEditor.plugin.js");
+  const { ItemDefinition } = require("../dist/game/definition/ItemDefinition");
+  const { EquipmentType } = require("../dist/game/model/EquipmentType");
+  const { WeaponInterfaces } = require("../dist/game/content/combat/WeaponInterfaces");
+  const { CombatType } = require("../dist/game/content/combat/CombatType");
+  const fullCore = { ...core, ItemDefinition, NpcDefinition, NpcDefinitionLoader, EquipmentType, WeaponInterfaces, CombatType };
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cache-editor-custom-files-"));
+  const sampleDrop = path.join(__dirname, "..", "data", "models", "dragonic-katana", "drop.dat");
+  const sampleEquip = path.join(__dirname, "..", "data", "models", "dragonic-katana", "equip.dat");
+  fs.mkdirSync(path.join(root, "data", "models", "katana"), { recursive: true });
+  fs.copyFileSync(sampleDrop, path.join(root, "data", "models", "katana", "drop.dat"));
+  fs.copyFileSync(sampleEquip, path.join(root, "data", "models", "katana", "equip.dat"));
+
+  const { handle } = createAuthoring(fullCore, root);
+  const server = http.createServer(handle);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const origin = `http://localhost:${process.env.PORT || 3000}`;
+  const call = async (route, body) => {
+    const res = await fetch(`${base}${route}`, body === undefined
+      ? { headers: { Origin: origin } }
+      : { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+
+  try {
+    // baseOnly search never returns custom items >= 50000.
+    const baseOnlyHits = Inspect.search(core, { kind: "item", text: "50000", baseOnly: true, limit: 10 });
+    assert.equal(baseOnlyHits.length, 0, "baseOnly excludes custom item IDs >= 50000");
+
+    // 1. Add a custom item to custom-items.json (referencing unloaded data/models/*.dat directly).
+    const initItems = await call("/custom-items");
+    assert.equal(initItems.status, 200);
+    assert.deepEqual(initItems.body.items, []);
+
+    const badBase = await call("/custom-items", {
+      revision: initItems.body.revision,
+      item: { id: 50008, baseItemId: 50000, objType: { name: "Bad base" } },
+    });
+    assert.equal(badBase.status, 400);
+    assert.match(badBase.body.error, /baseItemId must be omitted or a cache item ID/);
+
+    const addedItem = await call("/custom-items", {
+      revision: initItems.body.revision,
+      item: {
+        id: 50008,
+        baseItemId: 4587,
+        objType: {
+          name: "Custom katana",
+          examine: "Saved directly to custom-items.json.",
+          inventoryActions: [null, "Wield", null, null, "Drop"],
+          groundActions: [null, null, "Take", null, null],
+        },
+        itemDef: { equipmentType: "WEAPON", weaponInterface: "SCIMITAR", tradeable: false, attackSpeed: 4 },
+        specialAttack: { from: 5698, energy: 25 },
+        slotLibraryPaths: { model: "katana/drop.dat", maleModel: "katana/equip.dat", femaleModel: "katana/equip.dat" },
+      },
+    });
+    assert.equal(addedItem.status, 200);
+    assert.equal(addedItem.body.items.length, 1);
+    assert.equal(addedItem.body.saved.objType.model, 1000000);
+    assert.equal(addedItem.body.saved.objType.maleModel, 1000001);
+    assert.equal(addedItem.body.saved.objType.femaleModel, 1000001);
+    assert.deepEqual(addedItem.body.saved.models, { "1000000": "katana/drop.dat", "1000001": "katana/equip.dat" });
+    assert.equal(fs.existsSync(path.join(root, "data/definitions/custom-definitions.json")), false, "never touches custom-definitions.json");
+
+    // 2. Overwrite the same item in custom-items.json with composable weapon effects.
+    const overwritten = await call("/custom-items", {
+      revision: addedItem.body.revision,
+      item: {
+        id: 50008,
+        baseItemId: 4587,
+        objType: {
+          name: "Custom katana v2",
+          examine: "Overwritten cleanly.",
+          inventoryActions: [null, "Wield", null, null, "Drop"],
+          groundActions: [null, null, "Take", null, null],
+        },
+        itemDef: { equipmentType: "WEAPON", tradeable: true },
+        effects: [
+          { type: "poison", tier: "p++", chance: 25 },
+          { type: "damage_boost", style: "melee", target: "dragon", damagePercent: 20, accuracyPercent: 15 },
+        ],
+        slotLibraryPaths: { model: "katana/drop.dat", maleModel: "katana/equip.dat" },
+      },
+    });
+    assert.equal(overwritten.status, 200);
+    assert.equal(overwritten.body.items.length, 1);
+    assert.equal(overwritten.body.items[0].objType.name, "Custom katana v2");
+    assert.equal(overwritten.body.items[0].effects.length, 2);
+    assert.equal(overwritten.body.items[0].effects[0].type, "poison");
+    assert.equal(overwritten.body.items[0].effects[1].target, "dragon");
+
+    // Reject invalid weapon effects cleanly with HTTP 400.
+    const badEffect = await call("/custom-items", {
+      revision: overwritten.body.revision,
+      item: {
+        id: 50008,
+        baseItemId: 4587,
+        objType: { name: "Bad effect weapon" },
+        effects: [{ type: "not_a_real_effect" }],
+      },
+    });
+    assert.equal(badEffect.status, 400);
+    assert.match(badEffect.body.error, /unknown weapon effect/i);
+
+    // 3. Add and overwrite a custom NPC strictly in custom-npcs.json.
+    const initNpcs = await call("/custom-npcs");
+    assert.equal(initNpcs.status, 200);
+    const addedNpc = await call("/custom-npcs", {
+      revision: initNpcs.body.revision,
+      npc: {
+        id: 50010,
+        baseNpcId: 1,
+        npcType: { name: "Custom knight", combatLevel: 95, hitpoints: 120, actions: [null, "Attack", null, null, null] },
+        npcDef: { maxHit: 18, attackType: "MELEE", aggressive: true },
+        modelLibraryPaths: ["katana/drop.dat"],
+        chatheadLibraryPaths: [],
+      },
+    });
+    assert.equal(addedNpc.status, 200);
+    assert.equal(addedNpc.body.npcs.length, 1);
+    assert.equal(addedNpc.body.saved.npcType.modelIds[0], 1000000, "reuses existing model ID mapped to the same .dat path");
+    assert.equal(fs.existsSync(path.join(root, "data/definitions/custom-npcs.json")), true);
+    assert.equal(fs.existsSync(path.join(root, "data/definitions/custom-definitions.json")), false);
+
+    // Apply custom-npcs.json onto CacheDefinitions and verify it registers under source "custom-npcs".
+    const appliedNpcs = CustomFiles.applyNpcs(fullCore, root);
+    assert.equal(appliedNpcs, 1);
+    assert.equal(CacheDefinitions.getCustomDefinitionOwner("npc", 50010), "custom-npcs");
+    assert.equal(CacheDefinitions.getNpc(50010).name, "Custom knight");
+
+    // 4. Edit a regular OSRS item strictly in item-gameplay.json (preserving untouched fields & applying live).
+    fs.writeFileSync(path.join(root, "data/definitions/item-gameplay.json"), `[\n  {"id":4151,"name":"Abyssal whip","examine":"A weapon from the abyss.","equipmentType":"WEAPON","weaponInterface":"WHIP","standAnim":808,"noteId":4152,"bonuses":[0,82,0,0,0,0,0,0,0,0,82,0,0,0]}\n]\n`);
+    const beforeRegular = await call("/item-gameplay?id=4151");
+    assert.equal(beforeRegular.status, 200);
+    assert.equal(beforeRegular.body.row.id, 4151);
+    assert.equal(beforeRegular.body.edited, false);
+
+    const savedRegular = await call("/item-gameplay", {
+      item: {
+        id: 4151,
+        examine: "Supercharged whip.",
+        equipmentType: "WEAPON",
+        weaponInterface: "WHIP",
+        attackSpeed: 3,
+        bonuses: [0, 99, 0, 0, 0, 0, 0, 0, 0, 0, 99, 0, 0, 0],
+        requirements: new Array(24).fill(0),
+        effects: [{ type: "venom", chance: 25, startDamage: 6 }],
+      },
+    });
+    assert.equal(savedRegular.status, 200);
+    assert.equal(savedRegular.body.saved.edited, true);
+    assert.equal(savedRegular.body.saved.standAnim, 808, "preserves untouched item-gameplay.json animation fields");
+    assert.equal(savedRegular.body.saved.noteId, 4152, "preserves untouched noteId");
+    assert.equal(savedRegular.body.saved.bonuses[1], 99);
+    assert.equal(savedRegular.body.saved.effects[0].type, "venom");
+    assert.equal(savedRegular.body.edited.length, 1);
+    assert.equal(savedRegular.body.edited[0].id, 4151);
+
+    const badRegular = await call("/item-gameplay", { item: { id: 50008, bonuses: new Array(14).fill(0) } });
+    assert.equal(badRegular.status, 400);
+  } finally {
+    CacheDefinitions.registerCustomDefinitions([], "custom-npcs");
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

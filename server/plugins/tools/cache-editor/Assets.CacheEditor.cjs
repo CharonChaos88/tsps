@@ -607,7 +607,36 @@ function exportAsset(root, { kind, id, folder, overwrite = false }) {
     return { folder, written: [...files.keys()].sort() };
 }
 
+/** Raw model bytes from data/models/<relative> for previewing models not yet loaded in the cache. */
+function libraryModelBytes(root, relative) {
+    const file = libraryPath(root, relative);
+    if (!fs.statSync(file).isFile()) throw error(`data/models/${relative} is a folder, not a model file`);
+    const bytes = fs.readFileSync(file);
+    if (bytes.length === 0 || bytes.length > ASSET_KINDS.model.maxBytes) throw error(`data/models/${relative} is empty or exceeds ${ASSET_KINDS.model.maxBytes} bytes`);
+    if (!isCacheModel(bytes)) throw error(`data/models/${relative} is not a cache model`);
+    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 32);
+    const stored = assetsOf(root).find((row) => row.kind === "model" && row.hash === hash)?.id ?? null;
+    return {
+        path: relative,
+        name: relative.replace(/\//g, "_").replace(/\.dat$/, ""),
+        size: bytes.length,
+        hash,
+        stored,
+        data: bytes.toString("base64"),
+    };
+}
+
+/** Raw model bytes of an uploaded model asset (even before the server restarts to load it). */
+function assetModelBytes(root, id) {
+    if (!Number.isInteger(id) || id < 0) throw error("Model id must be a non-negative integer");
+    const row = assetsOf(root).find((asset) => asset.kind === "model" && asset.id === id);
+    if (!row) throw error(`No uploaded model ${id}`, 404);
+    const bytes = readAsset(root, row);
+    if (!bytes || !Buffer.isBuffer(bytes)) throw error(`Model ${id}'s file is missing from data/assets`, 404);
+    return { id: row.id, name: row.name, size: bytes.length, hash: row.hash, data: bytes.toString("base64") };
+}
+
 module.exports = {
     isCacheModel, ASSET_KINDS, FOLDER_KINDS, kindOf, assetRoot, assetsPath, libraryRoot, assetsOf, addAsset, renameAsset, readAsset,
-    customModels, assetNames, library, exportAsset, folderHash, decodeSprite, sprite, crownFrame, customModIcons,
+    customModels, assetNames, library, libraryModelBytes, assetModelBytes, exportAsset, folderHash, decodeSprite, sprite, crownFrame, customModIcons,
 };

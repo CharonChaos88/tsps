@@ -1,0 +1,2900 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { fetchContent } from "../../network/serverConnection/contentApi";
+import type { OsrsClient } from "../../game/OsrsClient";
+import { CustomItemRegistry } from "../items/CustomItemRegistry";
+import { CustomModelRegistry } from "../items/CustomModelRegistry";
+import {
+    type CacheDefinition, type CacheKind, type SpecialWeaponRow,
+    assetBytesPath, base64ToInt8Array, gameplayPath, hexToPackedHsl, inspectPath,
+    libraryModelPath, packedHslToHex, searchPath, specialWeaponsPath,
+} from "./CacheEditorModel";
+import {
+    buildModelRecolorPairs, createPreviewRenderer, scanModelColors, sequenceFrameCount,
+    type ExtraModelBytes, type ModelColorScan, type PreviewRenderer, type PreviewSpec,
+} from "./CacheEditorPreview";
+import { AssetModelPicker, type ModelBytesCache } from "./AssetModelPicker";
+import { ItemIcon, type DropModelIconSpec } from "./ItemIcon";
+import {
+    BONUS_GROUPS, BONUS_LABELS, EQUIPMENT_SLOT_BUTTONS, EQUIPMENT_SLOTS,
+    ITEM_CATEGORY_LABELS, ITEM_COPY_GROUPS, NPC_COMBAT_PRESETS, NPC_COPY_GROUPS, SKILL_LABELS,
+    WEAPON_BOOST_SKILLS, WEAPON_DRAIN_SKILLS, WEAPON_EFFECT_PRESETS, WEAPON_TARGET_CATEGORIES,
+    type CustomItemJsonRow, type CustomNpcJsonRow,
+    type EquipmentSlotKey, type ItemCategory, type ItemCopyGroup, type ItemMakerDraft, type ModelSlotRef,
+    type NpcCopyGroup, type NpcMakerDraft, type RegularItemGameplayRow, type RegularItemSummary,
+    type ServerItemGameplay, type ServerNpcGameplay,
+    type WeaponBoostSkill, type WeaponBoostStyle, type WeaponBurnSeverity, type WeaponDrainSkill,
+    type WeaponEffect, type WeaponEffectType, type WeaponPoisonTier, type WeaponTargetCategory,
+    buildCustomItemJsonPayload, buildCustomNpcJsonPayload, buildRegularItemGameplayPayload,
+    classifyItemDraft, copyItemGameplayGroup, copyNpcGameplayGroup, createBlankItemDraft,
+    createBlankNpcDraft, createDefaultWeaponEffect, defaultInventoryActionsForSlot, duplicateItemDraft,
+    duplicateNpcDraft, formatModelSlotRef, hasEquipmentStats, hydrateItemDraft, hydrateItemFromCustomRow,
+    hydrateNpcDraft, hydrateNpcFromCustomRow, hydrateRegularItemDraft, isWeaponDraft, pendingLibraryPaths,
+    summarizeWeaponEffect,
+} from "./MakerModel";
+
+type SearchHit = {
+    kind: string;
+    id: number;
+    name: string | null;
+    custom?: boolean;
+    category?: ItemCategory;
+    hasStats?: boolean;
+};
+
+type SavedItemsDoc = { items: CustomItemJsonRow[]; revision?: string };
+type SavedNpcsDoc = { npcs: CustomNpcJsonRow[]; revision?: string };
+
+type CustomMakerProps = {
+    kind: "npc" | "item";
+    authoring?: string;
+    contentBase?: string;
+    client?: OsrsClient;
+    clientReady: boolean;
+    kinds: CacheKind[];
+    modelCache: ModelBytesCache;
+    initialModel?: ModelSlotRef | null;
+    onInitialModelConsumed?: () => void;
+    onSaved?: () => void;
+    sidebarHost?: HTMLElement | null;
+};
+
+/** Shared hook storing decoded Int8Array bytes for custom models not yet loaded in the cache. */
+export function useModelBytesCache(): ModelBytesCache {
+    const libIds = useRef<Map<string, number>>(new Map());
+    const nextVirtualId = useRef(-1000);
+    const [extraModels, setExtraModels] = useState<Map<number, Int8Array>>(() => new Map());
+
+    const registerLibraryBytes = useCallback((path: string, bytes: Int8Array) => {
+        let id = libIds.current.get(path);
+        if (id === undefined) {
+            id = nextVirtualId.current--;
+            libIds.current.set(path, id);
+        }
+        setExtraModels((current) => {
+            const existing = current.get(id!);
+            if (existing && existing.length === bytes.length) return current;
+            const next = new Map(current);
+            next.set(id!, bytes);
+            return next;
+        });
+        return id;
+    }, []);
+
+    const registerAssetBytes = useCallback((id: number, bytes: Int8Array) => {
+        setExtraModels((current) => {
+            const existing = current.get(id);
+            if (existing && existing.length === bytes.length) return current;
+            const next = new Map(current);
+            next.set(id, bytes);
+            return next;
+        });
+    }, []);
+
+    const previewIdFor = useCallback((ref: ModelSlotRef): number | null => {
+        if (ref.source === "cache" || ref.source === "asset") return ref.id;
+        if (ref.storedId) return ref.storedId;
+        return libIds.current.get(ref.path) ?? null;
+    }, []);
+
+    return useMemo(() => ({
+        registerLibraryBytes,
+        registerAssetBytes,
+        previewIdFor,
+        extraModels,
+    }), [extraModels, previewIdFor, registerAssetBytes, registerLibraryBytes]);
+}
+
+function slotBadge(ref: ModelSlotRef | null): { text: string; tone: "asset" | "cache" | "library" | "empty" } {
+    if (!ref) return { text: "Empty", tone: "empty" };
+    if (ref.source === "library") return ref.storedId ? { text: `Asset #${ref.storedId}`, tone: "asset" } : { text: "Library · not in cache", tone: "library" };
+    if (ref.source === "asset") return { text: `Asset #${ref.id}`, tone: "asset" };
+    return { text: `Cache #${ref.id}`, tone: "cache" };
+}
+
+type ViewportProps = {
+    title: string;
+    subtitle?: string;
+    emptyText: string;
+    size: number;
+    kind: string;
+    id: number;
+    spec: PreviewSpec | null;
+    extraModels: ExtraModelBytes;
+    client?: OsrsClient;
+    clientReady: boolean;
+    resetKey?: string | number;
+    headerRight?: React.ReactNode;
+    footerExtra?: React.ReactNode;
+};
+
+/** Self-contained 3D software-rendered model viewport with independent orbit, zoom and reset. */
+function LiveModelViewport({
+    title, subtitle, emptyText, size, kind, id, spec, extraModels, client, clientReady, resetKey, headerRight, footerExtra,
+}: ViewportProps) {
+    const [view, setView] = useState({ yaw: 0, pitch: 0, zoom: 1 });
+    const [error, setError] = useState<string | null>(null);
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const rendererRef = useRef<PreviewRenderer | null>(null);
+    const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
+
+    useEffect(() => {
+        setView({ yaw: 0, pitch: 0, zoom: 1 });
+    }, [resetKey]);
+
+    useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        if (!spec) {
+            canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+            setError(emptyText);
+            return;
+        }
+        if (!client) { setError("No client attached for 3D preview"); return; }
+        if (!clientReady) { setError("Waiting for cache to load…"); return; }
+        rendererRef.current ??= createPreviewRenderer(client);
+        setError(rendererRef.current.draw(canvas, {
+            kind,
+            id,
+            spec,
+            extraModels,
+            yaw: view.yaw,
+            pitch: view.pitch,
+            zoom: view.zoom,
+        }, size));
+    }, [client, clientReady, emptyText, extraModels, id, kind, size, spec, view]);
+
+    return (
+        <div className="maker-viewport-card" aria-label={title}>
+            <div className="maker-viewport-header">
+                <div>
+                    <strong>{title}</strong>
+                    {subtitle ? <span className="maker-viewport-subtitle">{subtitle}</span> : null}
+                </div>
+                {headerRight}
+            </div>
+            <div className="maker-viewport-stage">
+                <canvas
+                    ref={canvasRef}
+                    className="cache-editor-preview-canvas"
+                    width={size}
+                    height={size}
+                    style={{ width: size, height: size, background: "#0b0d11", border: "1px solid #262a33", cursor: "grab", touchAction: "none" }}
+                    onPointerDown={(event) => { dragRef.current = { x: event.clientX, y: event.clientY, yaw: view.yaw, pitch: view.pitch }; event.currentTarget.setPointerCapture(event.pointerId); }}
+                    onPointerMove={(event) => {
+                        const drag = dragRef.current;
+                        if (!drag) return;
+                        setView((current) => ({
+                            ...current,
+                            yaw: drag.yaw + (event.clientX - drag.x) * 0.6,
+                            pitch: Math.max(-80, Math.min(80, drag.pitch + (event.clientY - drag.y) * 0.6)),
+                        }));
+                    }}
+                    onPointerUp={(event) => { dragRef.current = null; event.currentTarget.releasePointerCapture?.(event.pointerId); }}
+                    onPointerCancel={() => { dragRef.current = null; }}
+                    onWheel={(event) => {
+                        event.preventDefault();
+                        const factor = event.deltaY > 0 ? 0.9 : 1.1;
+                        setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * factor)) }));
+                    }}
+                    onDoubleClick={() => setView({ yaw: 0, pitch: 0, zoom: 1 })}
+                />
+                {error ? <p className="cache-editor-preview-warning maker-viewport-warning">{error}</p> : null}
+            </div>
+            {footerExtra}
+            <div className="maker-preview-footer">
+                <span className="cache-editor-help">Drag · scroll · double-click</span>
+                <button type="button" className="cache-editor-secondary-button maker-mini-btn" onClick={() => setView({ yaw: 0, pitch: 0, zoom: 1 })}>Reset</button>
+            </div>
+        </div>
+    );
+}
+
+type MakerTab = "models" | "gameplay" | "effects" | "special" | "secondary" | "recolors";
+
+export function CustomMakers({
+    kind, authoring, contentBase, client, clientReady, kinds, modelCache,
+    initialModel, onInitialModelConsumed, onSaved, sidebarHost,
+}: CustomMakerProps) {
+    const [savedItemsDoc, setSavedItemsDoc] = useState<SavedItemsDoc>({ items: [] });
+    const [savedNpcsDoc, setSavedNpcsDoc] = useState<SavedNpcsDoc>({ npcs: [] });
+    const [itemScope, setItemScope] = useState<"custom" | "regular">("custom");
+    const [editedRegularItems, setEditedRegularItems] = useState<RegularItemSummary[]>([]);
+    const [regularItemLoaded, setRegularItemLoaded] = useState(false);
+    const [regularQuery, setRegularQuery] = useState("");
+    const [regularHits, setRegularHits] = useState<SearchHit[]>([]);
+    const [regularBusy, setRegularBusy] = useState(false);
+    const regularSearchGen = useRef(0);
+    const [weaponInterfaces, setWeaponInterfaces] = useState<string[]>([]);
+    const [specialWeapons, setSpecialWeapons] = useState<SpecialWeaponRow[]>([]);
+    const [specialWeaponsLoaded, setSpecialWeaponsLoaded] = useState(false);
+
+    const [npcDraft, setNpcDraft] = useState<NpcMakerDraft>(() => createBlankNpcDraft(50000));
+    const [itemDraft, setItemDraft] = useState<ItemMakerDraft>(() => createBlankItemDraft(50000));
+    const [bonusesUnlocked, setBonusesUnlocked] = useState(false);
+    const [activeTab, setActiveTab] = useState<MakerTab>("models");
+
+    // Base definition search (auto-search as you type)
+    const [baseQuery, setBaseQuery] = useState("");
+    const [baseHits, setBaseHits] = useState<SearchHit[]>([]);
+    const [baseBusy, setBaseBusy] = useState(false);
+    const baseSearchGen = useRef(0);
+
+    // Copy gameplay from another base item / NPC (auto-search as you type)
+    const [copyQuery, setCopyQuery] = useState("");
+    const [copyHits, setCopyHits] = useState<SearchHit[]>([]);
+    const [copyItemGroup, setCopyItemGroup] = useState<ItemCopyGroup>("all");
+    const [copyNpcGroup, setCopyNpcGroup] = useState<NpcCopyGroup>("all");
+    const copySearchGen = useRef(0);
+
+    // Sequence search (NPC animations, auto-search as you type) & Special attack filter
+    const [seqQuery, setSeqQuery] = useState("");
+    const [seqHits, setSeqHits] = useState<SearchHit[]>([]);
+    const seqSearchGen = useRef(0);
+    const [seqTarget, setSeqTarget] = useState<"idleSeqId" | "walkSeqId" | "runSeqId" | "turnLeftSeqId" | "turnRightSeqId" | "attackAnim" | "blockAnim" | "deathAnim">("idleSeqId");
+    const [specialQuery, setSpecialQuery] = useState("");
+    const [addSkillIndex, setAddSkillIndex] = useState(0);
+
+    // Model picker dialog
+    const [pickerTarget, setPickerTarget] = useState<{ label: string; apply: (ref: ModelSlotRef) => void } | null>(null);
+    const [manualModelInput, setManualModelInput] = useState("");
+
+    // Dual Item preview state: Drop/Inventory is always visible; Worn panel switches worn variants.
+    const [wornView, setWornView] = useState<"male" | "female" | "maleHead" | "femaleHead">("male");
+    const [npcView, setNpcView] = useState<"body" | "chathead">("body");
+    const [npcAnimRole, setNpcAnimRole] = useState<"idle" | "walk" | "run" | "attack" | "block" | "death" | "none">("idle");
+    const [frame, setFrame] = useState(0);
+    const [playing, setPlaying] = useState(true);
+    const [previewResetKey, setPreviewResetKey] = useState(0);
+
+    const [modelColorScan, setModelColorScan] = useState<ModelColorScan>({ colors: [], unavailableModelIds: [], waiting: false });
+    const [customIconRevision, setCustomIconRevision] = useState(0);
+    const [saving, setSaving] = useState(false);
+    const [status, setStatus] = useState<string | null>(null);
+    const [error, setError] = useState<string | null>(null);
+
+    // Ensure valid tab when switching between NPC Maker and Item Maker.
+    useEffect(() => {
+        if (kind === "npc" && (activeTab === "special" || activeTab === "effects")) setActiveTab("models");
+        setBaseQuery("");
+        setBaseHits([]);
+        setCopyQuery("");
+        setCopyHits([]);
+    }, [kind]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const callAuthoring = useCallback(async (path: string, body?: unknown) => {
+        if (!authoring) throw new Error("Local authoring service unavailable. Start the server with CACHE_EDITOR_ENABLED=1.");
+        const response = await fetch(`${authoring}${path}`, body === undefined ? undefined : {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+        const answer = await response.json().catch(() => null);
+        if (!response.ok) throw new Error(answer?.error ?? `${path} failed (${response.status})`);
+        return answer;
+    }, [authoring]);
+
+    const computeNextFreeItemId = useCallback((items: readonly CustomItemJsonRow[]) => {
+        let next = 50000;
+        for (const row of items) {
+            if (Number.isInteger(row.id)) next = Math.max(next, row.id + 1);
+        }
+        return next;
+    }, []);
+
+    const computeNextFreeNpcId = useCallback((npcs: readonly CustomNpcJsonRow[]) => {
+        let next = 50000;
+        for (const row of npcs) {
+            if (Number.isInteger(row.id)) next = Math.max(next, row.id + 1);
+        }
+        return next;
+    }, []);
+
+    // Map model ID -> relative data/models path across all saved custom items & NPCs so existing entries load previewable paths.
+    const itemModelPathsById = useMemo(() => {
+        const map = new Map<number, string>();
+        for (const row of savedItemsDoc.items) {
+            for (const [rawId, relPath] of Object.entries(row.models ?? {})) {
+                const id = Number(rawId);
+                if (Number.isInteger(id) && typeof relPath === "string") map.set(id, relPath);
+            }
+        }
+        return map;
+    }, [savedItemsDoc.items]);
+
+    const npcModelPathsById = useMemo(() => {
+        const map = new Map<number, string>();
+        for (const row of savedNpcsDoc.npcs) {
+            for (const [rawId, relPath] of Object.entries(row.models ?? {})) {
+                const id = Number(rawId);
+                if (Number.isInteger(id) && typeof relPath === "string") map.set(id, relPath);
+            }
+        }
+        for (const [id, relPath] of itemModelPathsById) if (!map.has(id)) map.set(id, relPath);
+        return map;
+    }, [itemModelPathsById, savedNpcsDoc.npcs]);
+
+    // Load custom-items.json, custom-npcs.json, weapon interfaces, and special-attack weapons catalog.
+    useEffect(() => {
+        let cancelled = false;
+        void (async () => {
+            const [itemsBody, npcsBody, regularBody] = await Promise.all([
+                authoring
+                    ? callAuthoring("/custom-items").catch(() => null)
+                    : (contentBase ? fetchContent("/api/custom-items").then((items) => ({ items: Array.isArray(items) ? items : [] })).catch(() => null) : Promise.resolve(null)),
+                authoring
+                    ? callAuthoring("/custom-npcs").catch(() => null)
+                    : (contentBase ? fetchContent("/api/custom-npcs").then((npcs) => ({ npcs: Array.isArray(npcs) ? npcs : [] })).catch(() => null) : Promise.resolve(null)),
+                authoring
+                    ? callAuthoring("/item-gameplay").catch(() => null)
+                    : Promise.resolve(null),
+            ]);
+            if (cancelled) return;
+            const itemsDoc: SavedItemsDoc = itemsBody && Array.isArray(itemsBody.items) ? itemsBody : { items: [] };
+            const npcsDoc: SavedNpcsDoc = npcsBody && Array.isArray(npcsBody.npcs) ? npcsBody : { npcs: [] };
+            setSavedItemsDoc(itemsDoc);
+            setSavedNpcsDoc(npcsDoc);
+            if (Array.isArray(regularBody?.edited)) setEditedRegularItems(regularBody.edited as RegularItemSummary[]);
+            setItemDraft((current) => current.name || current.model ? current : createBlankItemDraft(computeNextFreeItemId(itemsDoc.items)));
+            setNpcDraft((current) => current.name || current.modelIds.length ? current : createBlankNpcDraft(computeNextFreeNpcId(npcsDoc.npcs)));
+            if (contentBase && !weaponInterfaces.length) {
+                const sample = await fetchContent(gameplayPath("item", 4151)).catch(() => null);
+                if (!cancelled && Array.isArray(sample?.weaponInterfaces)) setWeaponInterfaces(sample.weaponInterfaces);
+            }
+            if (contentBase && !specialWeaponsLoaded) {
+                const body = await fetchContent(specialWeaponsPath()).catch(() => null);
+                if (!cancelled && Array.isArray(body?.weapons)) {
+                    setSpecialWeapons(body.weapons as SpecialWeaponRow[]);
+                    setSpecialWeaponsLoaded(true);
+                }
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [authoring, callAuthoring, computeNextFreeItemId, computeNextFreeNpcId, contentBase, specialWeaponsLoaded, weaponInterfaces.length]);
+
+    // If opened from Assets with a chosen model, apply it directly into the maker.
+    useEffect(() => {
+        if (!initialModel) return;
+        if (kind === "npc") {
+            setNpcDraft((current) => ({ ...current, modelIds: [...current.modelIds, initialModel] }));
+        } else {
+            setItemDraft((current) => ({ ...current, model: initialModel }));
+        }
+        onInitialModelConsumed?.();
+    }, [initialModel, kind, onInitialModelConsumed]);
+
+    // Sync saved custom-items.json entries into CustomItemRegistry and preload their drop-model .dat bytes
+    // so every custom item uses its drop model as its default item icon picture in the sidebar, header & search.
+    useEffect(() => {
+        if (!savedItemsDoc.items.length) return;
+        for (const row of savedItemsDoc.items) {
+            try {
+                if (Number.isInteger(row.id) && row.id >= 50000 && row.id <= 65022 && typeof row.objType?.name === "string") {
+                    CustomItemRegistry.register({
+                        id: row.id,
+                        baseItemId: row.baseItemId,
+                        objType: row.objType as any,
+                        specialAttack: row.specialAttack,
+                    }, "cache-editor");
+                }
+            } catch { /* ignore invalid entries */ }
+        }
+        setCustomIconRevision((rev) => rev + 1);
+
+        if (!authoring) return;
+        let cancelled = false;
+        void (async () => {
+            let loadedAny = false;
+            const seenModelIds = new Set<number>();
+            for (const row of savedItemsDoc.items) {
+                if (cancelled) return;
+                const dropId = Number(row.objType?.model);
+                if (!Number.isInteger(dropId) || dropId < 1000000 || seenModelIds.has(dropId)) continue;
+                seenModelIds.add(dropId);
+                if (CustomModelRegistry.get(dropId) && modelCache.extraModels.has(dropId)) continue;
+                const relPath = itemModelPathsById.get(dropId);
+                try {
+                    const body = relPath
+                        ? await callAuthoring(libraryModelPath(relPath))
+                        : await callAuthoring(assetBytesPath("model", dropId));
+                    if (cancelled || typeof body?.data !== "string") continue;
+                    const bytes = base64ToInt8Array(body.data);
+                    if (relPath) modelCache.registerLibraryBytes(relPath, bytes);
+                    modelCache.registerAssetBytes(dropId, bytes);
+                    try { CustomModelRegistry.register({ id: dropId, data: body.data }); } catch { /* ignore */ }
+                    loadedAny = true;
+                } catch { /* ignore missing files */ }
+            }
+            if (!cancelled && loadedAny) setCustomIconRevision((rev) => rev + 1);
+        })();
+        return () => { cancelled = true; };
+    }, [authoring, callAuthoring, itemModelPathsById, modelCache, savedItemsDoc.items]);
+
+    // Ensure raw bytes for any assigned library or unloaded asset model are loaded so preview & recolor work immediately.
+    const allAssignedRefs = useMemo<ModelSlotRef[]>(() => {
+        if (kind === "npc") return [...npcDraft.modelIds, ...npcDraft.chatheadModelIds];
+        return [
+            itemDraft.model, itemDraft.maleModel, itemDraft.maleModel1, itemDraft.maleModel2,
+            itemDraft.femaleModel, itemDraft.femaleModel1, itemDraft.femaleModel2,
+            itemDraft.maleHeadModel, itemDraft.femaleHeadModel,
+        ].filter((entry): entry is ModelSlotRef => entry !== null);
+    }, [itemDraft, kind, npcDraft.chatheadModelIds, npcDraft.modelIds]);
+
+    useEffect(() => {
+        if (!authoring) return;
+        let cancelled = false;
+        void (async () => {
+            for (const ref of allAssignedRefs) {
+                if (cancelled) return;
+                if (ref.source === "library") {
+                    const existing = modelCache.previewIdFor(ref);
+                    if (existing !== null && (CustomModelRegistry.get(existing) || modelCache.extraModels.has(existing))) continue;
+                    try {
+                        const body = await callAuthoring(libraryModelPath(ref.path));
+                        if (cancelled) return;
+                        const bytes = base64ToInt8Array(body.data);
+                        modelCache.registerLibraryBytes(ref.path, bytes);
+                        if (ref.storedId) modelCache.registerAssetBytes(ref.storedId, bytes);
+                        if (body.stored) modelCache.registerAssetBytes(body.stored, bytes);
+                    } catch { /* reported in preview */ }
+                } else if (ref.source === "asset") {
+                    if (CustomModelRegistry.get(ref.id) || modelCache.extraModels.has(ref.id)) continue;
+                    try {
+                        const body = await callAuthoring(assetBytesPath("model", ref.id));
+                        if (cancelled) return;
+                        const bytes = base64ToInt8Array(body.data);
+                        modelCache.registerAssetBytes(ref.id, bytes);
+                        try { CustomModelRegistry.register({ id: ref.id, data: body.data }); } catch { /* ignore */ }
+                    } catch { /* reported in preview */ }
+                }
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [allAssignedRefs, authoring, callAuthoring, modelCache]);
+
+    // Automatic search-as-you-type for Base Item / Base NPC (strictly OSRS cache base IDs, baseOnly=1).
+    const searchBases = useCallback(async (needle = baseQuery) => {
+        const trimmed = needle.trim();
+        const generation = ++baseSearchGen.current;
+        if (!trimmed || !contentBase) {
+            setBaseHits([]);
+            setBaseBusy(false);
+            return;
+        }
+        setBaseBusy(true);
+        setError(null);
+        try {
+            const body = await fetchContent(searchPath(trimmed, kind, 20, true));
+            if (generation !== baseSearchGen.current) return;
+            const hits = Array.isArray(body?.hits) ? body.hits.filter((hit: SearchHit) => hit.id < 50000 && !hit.custom) : [];
+            setBaseHits(hits);
+        } catch (failure) {
+            if (generation === baseSearchGen.current) setError(String((failure as Error).message ?? failure));
+        } finally {
+            if (generation === baseSearchGen.current) setBaseBusy(false);
+        }
+    }, [baseQuery, contentBase, kind]);
+
+    useEffect(() => {
+        const trimmed = baseQuery.trim();
+        if (!trimmed) {
+            baseSearchGen.current++;
+            setBaseHits([]);
+            setBaseBusy(false);
+            return;
+        }
+        const timer = window.setTimeout(() => void searchBases(trimmed), 180);
+        return () => window.clearTimeout(timer);
+    }, [baseQuery, searchBases]);
+
+    const applyBase = useCallback(async (hit: SearchHit) => {
+        setBaseBusy(true);
+        setError(null);
+        try {
+            const [defBody, gpBody] = await Promise.all([
+                fetchContent(inspectPath(kind, hit.id)),
+                fetchContent(gameplayPath(kind, hit.id)).catch(() => null),
+            ]);
+            if (!defBody?.exists) throw new Error(`${kind} ${hit.id} does not exist in the cache`);
+            if (kind === "item") {
+                const gp = gpBody as ServerItemGameplay | null;
+                if (Array.isArray(gp?.weaponInterfaces)) setWeaponInterfaces(gp.weaponInterfaces);
+                const hydrated = hydrateItemDraft(itemDraft.id, defBody as CacheDefinition, gp);
+                setItemDraft(hydrated);
+                setBonusesUnlocked(hasEquipmentStats(hydrated.bonuses));
+                setStatus(`Loaded base item #${hit.id} (${defBody.name ?? "unnamed"}) with its drop & worn models, slot, stats, and camera.`);
+            } else {
+                const gp = gpBody as ServerNpcGameplay | null;
+                setNpcDraft((current) => hydrateNpcDraft(current.id, defBody as CacheDefinition, gp));
+                setStatus(`Loaded base NPC #${hit.id} (${defBody.name ?? "unnamed"}) with its models, animations, and combat stats.`);
+            }
+            setBaseQuery("");
+            setBaseHits([]);
+            setPreviewResetKey((k) => k + 1);
+        } catch (failure) {
+            setError(String((failure as Error).message ?? failure));
+        } finally {
+            setBaseBusy(false);
+        }
+    }, [kind]);
+
+    const loadSavedItem = useCallback(async (row: CustomItemJsonRow, asDuplicate = false) => {
+        setError(null);
+        try {
+            const baseId = Number.isInteger(row.baseItemId) && (row.baseItemId as number) < 50000 ? (row.baseItemId as number) : null;
+            const [baseDef, baseGp] = baseId !== null
+                ? await Promise.all([
+                    fetchContent(inspectPath("item", baseId)).catch(() => null),
+                    fetchContent(gameplayPath("item", baseId)).catch(() => null),
+                ])
+                : [null, null];
+            const loaded = hydrateItemFromCustomRow(row, baseDef, baseGp, itemModelPathsById);
+            setItemScope("custom");
+            setRegularItemLoaded(false);
+            setBonusesUnlocked(hasEquipmentStats(loaded.bonuses));
+            if (asDuplicate) {
+                const nextId = computeNextFreeItemId(savedItemsDoc.items);
+                const copy = duplicateItemDraft(loaded, nextId);
+                setItemDraft(copy);
+                setStatus(`Duplicated custom item #${row.id} (${loaded.name || "unnamed"}) as new #${nextId} — click Save custom item to add it to custom-items.json.`);
+            } else {
+                setItemDraft(loaded);
+                setStatus(`Editing custom-items.json entry #${row.id} (${String(row.objType?.name ?? "unnamed")}) — saving overwrites this entry.`);
+            }
+            setPreviewResetKey((k) => k + 1);
+        } catch (failure) {
+            setError(String((failure as Error).message ?? failure));
+        }
+    }, [computeNextFreeItemId, itemModelPathsById, savedItemsDoc.items]);
+
+    const loadSavedNpc = useCallback(async (row: CustomNpcJsonRow, asDuplicate = false) => {
+        setError(null);
+        try {
+            const baseId = Number.isInteger(row.baseNpcId) && (row.baseNpcId as number) < 50000 ? (row.baseNpcId as number) : null;
+            const [baseDef, baseGp] = baseId !== null
+                ? await Promise.all([
+                    fetchContent(inspectPath("npc", baseId)).catch(() => null),
+                    fetchContent(gameplayPath("npc", baseId)).catch(() => null),
+                ])
+                : [null, null];
+            const loaded = hydrateNpcFromCustomRow(row, baseDef, baseGp, npcModelPathsById);
+            if (asDuplicate) {
+                const nextId = computeNextFreeNpcId(savedNpcsDoc.npcs);
+                const copy = duplicateNpcDraft(loaded, nextId);
+                setNpcDraft(copy);
+                setStatus(`Duplicated custom NPC #${row.id} (${loaded.name || "unnamed"}) as new #${nextId} — click Save custom NPC to add it to custom-npcs.json.`);
+            } else {
+                setNpcDraft(loaded);
+                setStatus(`Editing custom-npcs.json entry #${row.id} (${String(row.npcType?.name ?? "unnamed")}) — saving overwrites this entry.`);
+            }
+            setPreviewResetKey((k) => k + 1);
+        } catch (failure) {
+            setError(String((failure as Error).message ?? failure));
+        }
+    }, [computeNextFreeNpcId, npcModelPathsById, savedNpcsDoc.npcs]);
+
+    const loadRegularItem = useCallback(async (id: number) => {
+        setError(null);
+        try {
+            const [cacheDef, serverGp, gameplayDoc] = await Promise.all([
+                fetchContent(inspectPath("item", id)).catch(() => null),
+                fetchContent(gameplayPath("item", id)).catch(() => null),
+                authoring ? callAuthoring(`/item-gameplay?id=${id}`).catch(() => null) : Promise.resolve(null),
+            ]);
+            if (!cacheDef?.exists) throw new Error(`Regular item #${id} was not found in the OSRS cache`);
+            const row = (gameplayDoc?.row ?? null) as RegularItemGameplayRow | null;
+            const loaded = hydrateRegularItemDraft(id, cacheDef as CacheDefinition, serverGp as ServerItemGameplay | null, row);
+            setItemScope("regular");
+            setRegularItemLoaded(true);
+            setItemDraft(loaded);
+            setBonusesUnlocked(hasEquipmentStats(loaded.bonuses));
+            setActiveTab((tab) => {
+                if (tab === "models" || tab === "recolors") return "gameplay";
+                if (!isWeaponDraft(loaded) && (tab === "effects" || tab === "special")) return "gameplay";
+                return tab;
+            });
+            setPreviewResetKey((k) => k + 1);
+            setStatus(`Editing regular item #${id} (${loaded.name}) — saving overwrites its entry in item-gameplay.json and applies live.`);
+        } catch (failure) {
+            setError(String((failure as Error).message ?? failure));
+        }
+    }, [authoring, callAuthoring]);
+
+    const searchRegularItems = useCallback(async (needle = regularQuery) => {
+        const text = needle.trim();
+        const gen = ++regularSearchGen.current;
+        if (!text || !contentBase) {
+            setRegularHits([]);
+            setRegularBusy(false);
+            return;
+        }
+        setRegularBusy(true);
+        try {
+            const body = await fetchContent(searchPath(text, "item", 25, true));
+            if (regularSearchGen.current === gen) setRegularHits(Array.isArray(body?.hits) ? body.hits : []);
+        } catch (failure) {
+            if (regularSearchGen.current === gen) {
+                setRegularHits([]);
+                setError(String((failure as Error).message ?? failure));
+            }
+        } finally {
+            if (regularSearchGen.current === gen) setRegularBusy(false);
+        }
+    }, [contentBase, regularQuery]);
+
+    // Auto-search regular OSRS items as you type when in Regular Items mode.
+    useEffect(() => {
+        if (kind !== "item" || itemScope !== "regular") return;
+        const text = regularQuery.trim();
+        if (!text) {
+            regularSearchGen.current++;
+            setRegularHits([]);
+            setRegularBusy(false);
+            return;
+        }
+        const timer = window.setTimeout(() => void searchRegularItems(text), 180);
+        return () => window.clearTimeout(timer);
+    }, [itemScope, kind, regularQuery, searchRegularItems]);
+
+    const duplicateCurrentDraft = useCallback(() => {
+        setError(null);
+        if (kind === "item") {
+            const nextId = Math.max(computeNextFreeItemId(savedItemsDoc.items), itemScope === "regular" ? 50000 : itemDraft.id + 1);
+            if (itemScope === "regular") {
+                setItemScope("custom");
+                setRegularItemLoaded(false);
+                setItemDraft((current) => ({
+                    ...duplicateItemDraft(current, nextId),
+                    baseId: current.id,
+                    baseName: current.name,
+                    name: `${current.name || `Item ${current.id}`} (custom)`,
+                }));
+                setStatus(`Created custom item #${nextId} from regular item #${itemDraft.id} — click Save custom item to add it to custom-items.json.`);
+                return;
+            }
+            setItemDraft((current) => duplicateItemDraft(current, nextId));
+            setStatus(`Duplicated current item as new #${nextId} — click Save custom item to add it to custom-items.json.`);
+        } else {
+            const nextId = Math.max(computeNextFreeNpcId(savedNpcsDoc.npcs), npcDraft.id + 1);
+            setNpcDraft((current) => duplicateNpcDraft(current, nextId));
+            setStatus(`Duplicated current NPC as new #${nextId} — click Save custom NPC to add it to custom-npcs.json.`);
+        }
+    }, [computeNextFreeItemId, computeNextFreeNpcId, itemDraft.id, itemScope, kind, npcDraft.id, savedItemsDoc.items, savedNpcsDoc.npcs]);
+
+    const deleteSavedEntry = useCallback(async (id: number, labelName: string) => {
+        const fileName = kind === "item" ? "custom-items.json" : "custom-npcs.json";
+        if (!window.confirm(`Remove custom ${kind} #${id} (${labelName}) from ${fileName}?`)) return;
+        try {
+            if (kind === "item") {
+                const latest = await callAuthoring("/custom-items") as SavedItemsDoc;
+                const updated = await callAuthoring("/custom-items", { removeId: id, revision: latest.revision }) as SavedItemsDoc;
+                setSavedItemsDoc(updated);
+            } else {
+                const latest = await callAuthoring("/custom-npcs") as SavedNpcsDoc;
+                const updated = await callAuthoring("/custom-npcs", { removeId: id, revision: latest.revision }) as SavedNpcsDoc;
+                setSavedNpcsDoc(updated);
+            }
+            setStatus(`Removed custom ${kind} #${id} from ${fileName} — restart the server to apply.`);
+            onSaved?.();
+        } catch (failure) {
+            setError(String((failure as Error).message ?? failure));
+        }
+    }, [callAuthoring, kind, onSaved]);
+
+    const startNewBlank = useCallback(() => {
+        if (kind === "npc") {
+            const nextId = computeNextFreeNpcId(savedNpcsDoc.npcs);
+            setNpcDraft(createBlankNpcDraft(nextId));
+            setStatus(`Started new custom NPC #${nextId} (adds to custom-npcs.json)`);
+        } else {
+            setItemScope("custom");
+            setRegularItemLoaded(false);
+            setBonusesUnlocked(false);
+            const nextId = computeNextFreeItemId(savedItemsDoc.items);
+            setItemDraft(createBlankItemDraft(nextId));
+            setStatus(`Started new custom item #${nextId} (adds to custom-items.json)`);
+        }
+        setPreviewResetKey((k) => k + 1);
+        setError(null);
+    }, [computeNextFreeItemId, computeNextFreeNpcId, kind, savedItemsDoc.items, savedNpcsDoc.npcs]);
+
+    // Automatic search-as-you-type for Copy gameplay donor.
+    const searchCopyDonor = useCallback(async (needle = copyQuery) => {
+        const trimmed = needle.trim();
+        const generation = ++copySearchGen.current;
+        if (!trimmed || !contentBase) {
+            setCopyHits([]);
+            return;
+        }
+        try {
+            const body = await fetchContent(searchPath(trimmed, kind, 12));
+            if (generation !== copySearchGen.current) return;
+            setCopyHits(Array.isArray(body?.hits) ? body.hits : []);
+        } catch (failure) {
+            if (generation === copySearchGen.current) setError(String((failure as Error).message ?? failure));
+        }
+    }, [contentBase, copyQuery, kind]);
+
+    useEffect(() => {
+        const trimmed = copyQuery.trim();
+        if (!trimmed) {
+            copySearchGen.current++;
+            setCopyHits([]);
+            return;
+        }
+        const timer = window.setTimeout(() => void searchCopyDonor(trimmed), 180);
+        return () => window.clearTimeout(timer);
+    }, [copyQuery, searchCopyDonor]);
+
+    const applyCopyDonor = useCallback(async (donorId: number) => {
+        try {
+            const [defBody, gpBody] = await Promise.all([
+                fetchContent(inspectPath(kind, donorId)),
+                fetchContent(gameplayPath(kind, donorId)).catch(() => null),
+            ]);
+            if (kind === "item") {
+                const next = copyItemGameplayGroup(itemDraft, defBody, gpBody, copyItemGroup);
+                setItemDraft(next);
+                if (copyItemGroup === "all" || copyItemGroup === "bonuses") {
+                    setBonusesUnlocked(hasEquipmentStats(next.bonuses));
+                }
+                setStatus(`Copied ${copyItemGroup} gameplay from item #${donorId} (${defBody?.name ?? "unnamed"}). Models kept as authored.`);
+            } else {
+                setNpcDraft((current) => copyNpcGameplayGroup(current, defBody, gpBody, copyNpcGroup));
+                setStatus(`Copied ${copyNpcGroup} gameplay from NPC #${donorId} (${defBody?.name ?? "unnamed"}). Models kept as authored.`);
+            }
+            setCopyQuery("");
+            setCopyHits([]);
+        } catch (failure) {
+            setError(String((failure as Error).message ?? failure));
+        }
+    }, [copyItemGroup, copyNpcGroup, kind]);
+
+    // Automatic search-as-you-type for NPC sequences.
+    const searchSequences = useCallback(async (needle = seqQuery) => {
+        const trimmed = needle.trim();
+        const generation = ++seqSearchGen.current;
+        if (!trimmed || !contentBase) {
+            setSeqHits([]);
+            return;
+        }
+        try {
+            const body = await fetchContent(searchPath(trimmed, "seq", 15));
+            if (generation !== seqSearchGen.current) return;
+            setSeqHits(Array.isArray(body?.hits) ? body.hits : []);
+        } catch (failure) {
+            if (generation === seqSearchGen.current) setError(String((failure as Error).message ?? failure));
+        }
+    }, [contentBase, seqQuery]);
+
+    useEffect(() => {
+        const trimmed = seqQuery.trim();
+        if (!trimmed) {
+            seqSearchGen.current++;
+            setSeqHits([]);
+            return;
+        }
+        const timer = window.setTimeout(() => void searchSequences(trimmed), 180);
+        return () => window.clearTimeout(timer);
+    }, [seqQuery, searchSequences]);
+
+    // Automatic live filter of Special Attack weapons (listed by weapon name, searchable by weapon name or ID).
+    const filteredSpecialWeapons = useMemo(() => {
+        const needle = specialQuery.trim().toLowerCase();
+        if (!needle) return specialWeapons;
+        const numeric = /^\d+$/.test(needle) ? Number(needle) : null;
+        return specialWeapons.filter((weapon) => {
+            if (numeric !== null) return weapon.id === numeric || String(weapon.id).includes(needle);
+            return weapon.name.toLowerCase().includes(needle)
+                || weapon.specialId.toLowerCase().replace(/_/g, " ").includes(needle);
+        });
+    }, [specialQuery, specialWeapons]);
+
+    const selectedSpecialWeapon = useMemo(
+        () => specialWeapons.find((weapon) => weapon.id === itemDraft.specialFrom) ?? null,
+        [itemDraft.specialFrom, specialWeapons],
+    );
+
+    // ===== Preview Specs =====
+    const toPreviewId = useCallback((ref: ModelSlotRef | null) => (ref ? modelCache.previewIdFor(ref) : null), [modelCache]);
+
+    // Item Drop / Inventory spec (always displayed in panel 1)
+    const itemDropSpec = useMemo<PreviewSpec | null>(() => {
+        const id = toPreviewId(itemDraft.model);
+        if (id === null) return null;
+        return {
+            modelIds: [id],
+            direct: true,
+            zoom2d: itemDraft.zoom2d,
+            xan2d: itemDraft.xan2d,
+            yan2d: itemDraft.yan2d,
+            zan2d: itemDraft.zan2d,
+            offsetX2d: itemDraft.offsetX2d,
+            offsetY2d: itemDraft.offsetY2d,
+            resizeX: itemDraft.resizeX,
+            resizeY: itemDraft.resizeY,
+            resizeZ: itemDraft.resizeZ,
+            ambient: itemDraft.ambient,
+            contrast: itemDraft.contrast,
+            recolorFrom: itemDraft.recolorFrom,
+            recolorTo: itemDraft.recolorTo,
+            retextureFrom: itemDraft.retextureFrom,
+            retextureTo: itemDraft.retextureTo,
+        };
+    }, [itemDraft, toPreviewId]);
+
+    // Item Worn spec (always displayed in panel 2 alongside Drop model!)
+    const itemWornSpec = useMemo<PreviewSpec | null>(() => {
+        const refs: Array<ModelSlotRef | null> = wornView === "male"
+            ? [itemDraft.maleModel, itemDraft.maleModel1, itemDraft.maleModel2]
+            : wornView === "female"
+                ? [itemDraft.femaleModel, itemDraft.femaleModel1, itemDraft.femaleModel2]
+                : wornView === "maleHead"
+                    ? [itemDraft.maleHeadModel]
+                    : [itemDraft.femaleHeadModel];
+        const ids = refs.map(toPreviewId).filter((id): id is number => id !== null);
+        if (!ids.length) return null;
+        return {
+            modelIds: ids,
+            direct: true,
+            resizeX: itemDraft.resizeX,
+            resizeY: itemDraft.resizeY,
+            resizeZ: itemDraft.resizeZ,
+            ambient: itemDraft.ambient,
+            contrast: itemDraft.contrast,
+            recolorFrom: itemDraft.recolorFrom,
+            recolorTo: itemDraft.recolorTo,
+            retextureFrom: itemDraft.retextureFrom,
+            retextureTo: itemDraft.retextureTo,
+        };
+    }, [itemDraft, toPreviewId, wornView]);
+
+    // NPC preview spec
+    const activeNpcSeqId = useMemo<number | undefined>(() => {
+        if (kind !== "npc" || npcView === "chathead" || npcAnimRole === "none") return undefined;
+        const seq = npcAnimRole === "idle" ? npcDraft.idleSeqId
+            : npcAnimRole === "walk" ? npcDraft.walkSeqId
+                : npcAnimRole === "run" ? npcDraft.runSeqId
+                    : npcAnimRole === "attack" ? npcDraft.attackAnim
+                        : npcAnimRole === "block" ? npcDraft.blockAnim
+                            : npcDraft.deathAnim;
+        return seq >= 0 ? seq : undefined;
+    }, [kind, npcAnimRole, npcDraft, npcView]);
+
+    const frames = useMemo(() => sequenceFrameCount(client as OsrsClient, activeNpcSeqId), [activeNpcSeqId, client]);
+
+    const npcPreviewSpec = useMemo<PreviewSpec | null>(() => {
+        const list = npcView === "chathead" ? npcDraft.chatheadModelIds : npcDraft.modelIds;
+        const ids = list.map(toPreviewId).filter((id): id is number => id !== null);
+        if (!ids.length) return null;
+        return {
+            modelIds: ids,
+            direct: true,
+            ...(activeNpcSeqId !== undefined ? { sequenceId: activeNpcSeqId, sequenceFrame: frame } : {}),
+            ambient: npcDraft.ambient,
+            contrast: npcDraft.contrast,
+            widthScale: npcDraft.widthScale,
+            heightScale: npcDraft.heightScale,
+            recolorFrom: npcDraft.recolorFrom,
+            recolorTo: npcDraft.recolorTo,
+            retextureFrom: npcDraft.retextureFrom,
+            retextureTo: npcDraft.retextureTo,
+        };
+    }, [activeNpcSeqId, frame, npcDraft, npcView, toPreviewId]);
+
+    useEffect(() => {
+        if (!playing || frames <= 1) return;
+        const timer = window.setInterval(() => setFrame((current) => (current + 1) % frames), 120);
+        return () => window.clearInterval(timer);
+    }, [frames, playing]);
+
+    // Scan face colors for Recolors tab (works on unloaded custom models too!)
+    const allColorScanIds = useMemo<number[]>(() => {
+        const ids = allAssignedRefs
+            .map((ref) => modelCache.previewIdFor(ref))
+            .filter((id): id is number => id !== null);
+        return [...new Set(ids)];
+    }, [allAssignedRefs, modelCache]);
+    const colorScanKey = allColorScanIds.join(",");
+
+    useEffect(() => {
+        if (activeTab !== "recolors" || !clientReady) return;
+        let cancelled = false;
+        let timer: number | undefined;
+        const scan = () => {
+            const ids = colorScanKey ? colorScanKey.split(",").map(Number) : [];
+            const result = scanModelColors(client?.modelLoader, ids, modelCache.extraModels);
+            if (cancelled) return;
+            setModelColorScan(result);
+            if (result.waiting) timer = window.setTimeout(scan, 500);
+        };
+        scan();
+        return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
+    }, [activeTab, client?.modelLoader, clientReady, colorScanKey, modelCache.extraModels]);
+
+    const currentRecolorFrom = kind === "npc" ? npcDraft.recolorFrom : itemDraft.recolorFrom;
+    const currentRecolorTo = kind === "npc" ? npcDraft.recolorTo : itemDraft.recolorTo;
+    const recolorPairs = useMemo(
+        () => buildModelRecolorPairs(modelColorScan.colors, currentRecolorFrom, currentRecolorTo),
+        [currentRecolorFrom, currentRecolorTo, modelColorScan.colors],
+    );
+    const activeRecolorCount = useMemo(
+        () => currentRecolorFrom.filter((from, i) => currentRecolorTo[i] !== undefined && currentRecolorTo[i] !== from).length,
+        [currentRecolorFrom, currentRecolorTo],
+    );
+
+    const setRecolors = (nextFrom: number[], nextTo: number[]) => {
+        if (kind === "npc") setNpcDraft((current) => ({ ...current, recolorFrom: nextFrom, recolorTo: nextTo }));
+        else setItemDraft((current) => ({ ...current, recolorFrom: nextFrom, recolorTo: nextTo }));
+    };
+
+    const updateRecolorPair = (index: number, side: "from" | "to", value: number) => {
+        if (!Number.isInteger(value) || value < 0 || value > 65535) { setError("Packed HSL colors must be whole numbers 0–65535"); return; }
+        const count = Math.max(recolorPairs.length, index + 1);
+        const nextFrom = Array.from({ length: count }, (_, i) => recolorPairs[i]?.from ?? 0);
+        const nextTo = Array.from({ length: count }, (_, i) => recolorPairs[i]?.to ?? 0);
+        if (side === "from") nextFrom[index] = value;
+        else nextTo[index] = value;
+        setRecolors(nextFrom, nextTo);
+        setError(null);
+    };
+
+    /** Strictly writes `custom-items.json` (custom items), `item-gameplay.json` (regular items), or `custom-npcs.json` (NPCs). */
+    const saveMaker = useCallback(async () => {
+        setSaving(true);
+        setError(null);
+        try {
+            if (kind === "item" && itemScope === "regular") {
+                if (!regularItemLoaded) throw new Error("Select a regular OSRS item from the sidebar first");
+                const payload = buildRegularItemGameplayPayload(itemDraft);
+                const result = await callAuthoring("/item-gameplay", { item: payload }) as {
+                    saved?: RegularItemGameplayRow;
+                    edited?: RegularItemSummary[];
+                    appliedLive?: boolean;
+                };
+                if (Array.isArray(result.edited)) setEditedRegularItems(result.edited);
+                setStatus(`Overwrote regular item #${payload.id} (${itemDraft.name}) in item-gameplay.json${result.appliedLive ? " — stats and weapon effects applied live!" : "."}`);
+            } else if (kind === "item") {
+                const latest = await callAuthoring("/custom-items") as SavedItemsDoc;
+                const existed = latest.items.some((entry) => entry.id === itemDraft.id);
+                const payload = buildCustomItemJsonPayload(itemDraft);
+                const result = await callAuthoring("/custom-items", {
+                    item: payload,
+                    revision: latest.revision,
+                }) as SavedItemsDoc & { saved?: CustomItemJsonRow };
+                setSavedItemsDoc({ items: result.items, revision: result.revision });
+                const assignedModels = Object.entries(result.saved?.models ?? {}).map(([id, file]) => `${file} → #${id}`);
+                const modelNote = assignedModels.length ? ` (models: ${assignedModels.join(", ")})` : "";
+                setStatus(`${existed ? "Overwrote" : "Added"} custom item #${payload.id} (${String(payload.objType.name)}) in custom-items.json${modelNote} — restart the server to apply in-game.`);
+            } else {
+                const latest = await callAuthoring("/custom-npcs") as SavedNpcsDoc;
+                const existed = latest.npcs.some((entry) => entry.id === npcDraft.id);
+                const payload = buildCustomNpcJsonPayload(npcDraft);
+                const result = await callAuthoring("/custom-npcs", {
+                    npc: payload,
+                    revision: latest.revision,
+                }) as SavedNpcsDoc & { saved?: CustomNpcJsonRow };
+                setSavedNpcsDoc({ npcs: result.npcs, revision: result.revision });
+                const assignedModels = Object.entries(result.saved?.models ?? {}).map(([id, file]) => `${file} → #${id}`);
+                const modelNote = assignedModels.length ? ` (models: ${assignedModels.join(", ")})` : "";
+                setStatus(`${existed ? "Overwrote" : "Added"} custom NPC #${payload.id} (${String(payload.npcType.name)}) in custom-npcs.json${modelNote} — restart the server to apply in-game.`);
+            }
+            onSaved?.();
+        } catch (failure) {
+            setError(String((failure as Error).message ?? failure));
+        } finally {
+            setSaving(false);
+        }
+    }, [callAuthoring, itemDraft, itemScope, kind, npcDraft, onSaved, regularItemLoaded]);
+
+    const savedSidebarEntries = useMemo(() => {
+        if (kind === "item") {
+            return savedItemsDoc.items.map((row) => {
+                const obj = row.objType ?? {};
+                const rawModel = Number(obj.model);
+                const dropModel: DropModelIconSpec | null = Number.isInteger(rawModel) && rawModel >= 0
+                    ? {
+                        modelId: rawModel,
+                        extraModels: modelCache.extraModels,
+                        recolorFrom: Array.isArray(obj.recolorFrom) ? (obj.recolorFrom as number[]) : undefined,
+                        recolorTo: Array.isArray(obj.recolorTo) ? (obj.recolorTo as number[]) : undefined,
+                        retextureFrom: Array.isArray(obj.retextureFrom) ? (obj.retextureFrom as number[]) : undefined,
+                        retextureTo: Array.isArray(obj.retextureTo) ? (obj.retextureTo as number[]) : undefined,
+                        zoom2d: Number.isFinite(obj.zoom2d) ? Number(obj.zoom2d) : undefined,
+                        xan2d: Number.isFinite(obj.xan2d) ? Number(obj.xan2d) : undefined,
+                        yan2d: Number.isFinite(obj.yan2d) ? Number(obj.yan2d) : undefined,
+                        zan2d: Number.isFinite(obj.zan2d) ? Number(obj.zan2d) : undefined,
+                        offsetX2d: Number.isFinite(obj.offsetX2d) ? Number(obj.offsetX2d) : undefined,
+                        offsetY2d: Number.isFinite(obj.offsetY2d) ? Number(obj.offsetY2d) : undefined,
+                        resizeX: Number.isFinite(obj.resizeX) ? Number(obj.resizeX) : undefined,
+                        resizeY: Number.isFinite(obj.resizeY) ? Number(obj.resizeY) : undefined,
+                        resizeZ: Number.isFinite(obj.resizeZ) ? Number(obj.resizeZ) : undefined,
+                        ambient: Number.isFinite(obj.ambient) ? Number(obj.ambient) : undefined,
+                        contrast: Number.isFinite(obj.contrast) ? Number(obj.contrast) : undefined,
+                    }
+                    : null;
+                return {
+                    id: row.id,
+                    name: String(obj.name ?? "Unnamed"),
+                    dropModel,
+                    onOpen: () => void loadSavedItem(row, false),
+                    onDuplicate: () => void loadSavedItem(row, true),
+                };
+            });
+        }
+        return savedNpcsDoc.npcs.map((row) => ({
+            id: row.id,
+            name: String(row.npcType?.name ?? "Unnamed"),
+            dropModel: null as DropModelIconSpec | null,
+            onOpen: () => void loadSavedNpc(row, false),
+            onDuplicate: () => void loadSavedNpc(row, true),
+        }));
+    }, [kind, loadSavedItem, loadSavedNpc, modelCache.extraModels, savedItemsDoc.items, savedNpcsDoc.npcs]);
+
+    /** Live drop-model icon spec for the currently edited custom item (uses its drop model as its default icon). */
+    const activeCustomDropIcon = useMemo<DropModelIconSpec | null>(() => {
+        if (kind !== "item" || itemScope !== "custom" || !itemDraft.model) return null;
+        const resolvedId = modelCache.previewIdFor(itemDraft.model);
+        if (resolvedId === null) return null;
+        return {
+            modelId: resolvedId,
+            extraModels: modelCache.extraModels,
+            recolorFrom: itemDraft.recolorFrom,
+            recolorTo: itemDraft.recolorTo,
+            retextureFrom: itemDraft.retextureFrom,
+            retextureTo: itemDraft.retextureTo,
+            zoom2d: itemDraft.zoom2d,
+            xan2d: itemDraft.xan2d,
+            yan2d: itemDraft.yan2d,
+            zan2d: itemDraft.zan2d,
+            offsetX2d: itemDraft.offsetX2d,
+            offsetY2d: itemDraft.offsetY2d,
+            resizeX: itemDraft.resizeX,
+            resizeY: itemDraft.resizeY,
+            resizeZ: itemDraft.resizeZ,
+            ambient: itemDraft.ambient,
+            contrast: itemDraft.contrast,
+        };
+    }, [itemDraft, itemScope, kind, modelCache]);
+
+    const activeId = kind === "npc" ? npcDraft.id : itemDraft.id;
+    const activeName = kind === "npc" ? npcDraft.name : itemDraft.name;
+    const activeBaseId = kind === "npc" ? npcDraft.baseId : itemDraft.baseId;
+    const activeBaseName = kind === "npc" ? npcDraft.baseName : itemDraft.baseName;
+    const pendingImports = pendingLibraryPaths(allAssignedRefs);
+
+    const renderItemModelRow = (
+        label: string,
+        ref: ModelSlotRef | null,
+        setRef: (next: ModelSlotRef | null) => void,
+    ) => {
+        const badge = slotBadge(ref);
+        return (
+            <div className="maker-model-slot">
+                <div className="maker-model-slot-info">
+                    <strong>{label}</strong>
+                    <span className="cache-editor-mono">{formatModelSlotRef(ref)}</span>
+                </div>
+                <div className="maker-model-slot-actions">
+                    <span className={`maker-badge is-${badge.tone}`}>{badge.text}</span>
+                    <button
+                        type="button"
+                        className="cache-editor-secondary-button"
+                        onClick={() => setPickerTarget({ label: `Pick ${label}`, apply: (picked) => setRef(picked) })}
+                    >
+                        Browse assets
+                    </button>
+                    <input
+                        type="number"
+                        className="maker-small-number"
+                        placeholder="ID"
+                        aria-label={`${label} numeric ID`}
+                        value={ref && ref.source !== "library" ? ref.id : ""}
+                        onChange={(event) => {
+                            const raw = event.target.value.trim();
+                            if (raw === "") { setRef(null); return; }
+                            const numeric = Number(raw);
+                            if (Number.isInteger(numeric) && numeric >= 0) {
+                                setRef(numeric >= 1000000 ? { source: "asset", id: numeric } : { source: "cache", id: numeric });
+                            }
+                        }}
+                    />
+                    {ref ? <button type="button" className="cache-editor-secondary-button" onClick={() => setRef(null)}>Clear</button> : null}
+                </div>
+            </div>
+        );
+    };
+
+    const renderNpcModelList = (
+        title: string,
+        list: ModelSlotRef[],
+        setList: (next: ModelSlotRef[]) => void,
+    ) => (
+        <section className="maker-card">
+            <div className="maker-card-header">
+                <h3>{title} <span>({list.length})</span></h3>
+                <button
+                    type="button"
+                    className="cache-editor-create-button"
+                    onClick={() => setPickerTarget({ label: `Add model to ${title}`, apply: (picked) => setList([...list, picked]) })}
+                >
+                    + Pick from Assets / Library
+                </button>
+            </div>
+            {list.length === 0 ? (
+                <p className="cache-editor-help">No models assigned yet. Pick a cache model, an uploaded model asset, or an unloaded <code>server/data/models/*.dat</code> file.</p>
+            ) : (
+                <div className="maker-model-list">
+                    {list.map((ref, index) => {
+                        const badge = slotBadge(ref);
+                        return (
+                            <div className="maker-model-slot" key={`${index}:${formatModelSlotRef(ref)}`}>
+                                <div className="maker-model-slot-info">
+                                    <span className="cache-editor-mono">{formatModelSlotRef(ref)}</span>
+                                </div>
+                                <div className="maker-model-slot-actions">
+                                    <span className={`maker-badge is-${badge.tone}`}>{badge.text}</span>
+                                    <button
+                                        type="button"
+                                        className="cache-editor-secondary-button"
+                                        onClick={() => setPickerTarget({
+                                            label: `Replace ${title} #${index + 1}`,
+                                            apply: (picked) => setList(list.map((item, i) => (i === index ? picked : item))),
+                                        })}
+                                    >
+                                        Replace
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="cache-editor-secondary-button"
+                                        onClick={() => setList(list.filter((_, i) => i !== index))}
+                                    >
+                                        Remove
+                                    </button>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+            <div className="cache-editor-inline-control" style={{ marginTop: 8 }}>
+                <input
+                    type="number"
+                    min="0"
+                    placeholder="Or add model ID manually (e.g. 2970 or 1000000)"
+                    value={manualModelInput}
+                    onChange={(event) => setManualModelInput(event.target.value)}
+                    style={{ flex: 1 }}
+                />
+                <button
+                    type="button"
+                    className="cache-editor-secondary-button"
+                    onClick={() => {
+                        const numeric = Number(manualModelInput);
+                        if (!Number.isInteger(numeric) || numeric < 0) return;
+                        setList([...list, numeric >= 1000000 ? { source: "asset", id: numeric } : { source: "cache", id: numeric }]);
+                        setManualModelInput("");
+                    }}
+                >
+                    Add ID
+                </button>
+            </div>
+        </section>
+    );
+
+    const isEditingRegularItem = kind === "item" && itemScope === "regular";
+    const itemCategory = useMemo(() => classifyItemDraft(itemDraft), [itemDraft]);
+    const isItemWeapon = itemCategory === "weapon";
+    const itemHasStats = useMemo(() => hasEquipmentStats(itemDraft.bonuses), [itemDraft.bonuses]);
+    const bonusesActive = itemHasStats || bonusesUnlocked;
+
+    // Never leave the user on Weapon Effects or Special Attack if the item is not a weapon.
+    useEffect(() => {
+        if (kind === "item" && !isItemWeapon && (activeTab === "effects" || activeTab === "special")) {
+            setActiveTab("gameplay");
+        }
+    }, [activeTab, isItemWeapon, kind]);
+
+    const renderCategoryPill = (category?: ItemCategory) => {
+        if (!category) return null;
+        return <span className={`maker-category-pill is-${category}`}>{ITEM_CATEGORY_LABELS[category]}</span>;
+    };
+
+    const sidebarContent = (
+        <aside className="maker-sidebar">
+            {kind === "item" ? (
+                <div className="maker-scope-tabs" role="tablist" aria-label="Item Maker storage target">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={itemScope === "custom"}
+                        className={`maker-scope-tab ${itemScope === "custom" ? "is-selected" : ""}`}
+                        onClick={() => {
+                            if (itemScope !== "custom") {
+                                setItemScope("custom");
+                                setRegularItemLoaded(false);
+                                const nextId = computeNextFreeItemId(savedItemsDoc.items);
+                                setItemDraft(createBlankItemDraft(nextId));
+                            }
+                        }}
+                    >
+                        Custom Items
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={itemScope === "regular"}
+                        className={`maker-scope-tab ${itemScope === "regular" ? "is-selected" : ""}`}
+                        onClick={() => {
+                            setItemScope("regular");
+                            if (activeTab === "models" || activeTab === "recolors") setActiveTab("gameplay");
+                        }}
+                    >
+                        Regular Items
+                    </button>
+                </div>
+            ) : null}
+
+            {isEditingRegularItem ? (
+                <>
+                    <div className="cache-editor-section-heading cache-editor-definitions-heading">
+                        <div>
+                            <span className="cache-editor-eyebrow">ITEM-GAMEPLAY.JSON</span>
+                            <strong>Edit regular OSRS items</strong>
+                        </div>
+                    </div>
+
+                    <div className="maker-base-box">
+                        <span className="cache-editor-eyebrow">FIND REGULAR ITEM</span>
+                        <p className="cache-editor-help">
+                            Search any OSRS item by name or ID to edit its stats, bonuses, requirements, special attack, or weapon effects. Changes overwrite <code>item-gameplay.json</code> and apply live.
+                        </p>
+                        <div className="cache-editor-inline-control">
+                            <input
+                                type="search"
+                                aria-label="Search regular OSRS item by name or ID"
+                                placeholder="Type item name or ID (e.g. Abyssal whip, 4151)…"
+                                value={regularQuery}
+                                onChange={(event) => setRegularQuery(event.target.value)}
+                                onKeyDown={(event) => { if (event.key === "Enter") void searchRegularItems(); }}
+                                style={{ flex: 1 }}
+                            />
+                            {regularBusy ? <span className="maker-search-spinner" aria-live="polite">Searching…</span> : null}
+                        </div>
+                        {regularHits.length > 0 ? (
+                            <div className="maker-base-hits">
+                                {regularHits.map((hit) => (
+                                    <button type="button" key={`regular:${hit.id}`} className="cache-editor-base-result maker-item-search-row" onClick={() => void loadRegularItem(hit.id)}>
+                                        <ItemIcon client={client} clientReady={clientReady} itemId={hit.id} size={24} />
+                                        <span className="cache-editor-result-id">#{hit.id}</span>
+                                        <span className="cache-editor-result-name">{hit.name ?? "Unnamed"}</span>
+                                        {renderCategoryPill(hit.category)}
+                                        <span className="cache-editor-base-result-action">Edit</span>
+                                    </button>
+                                ))}
+                            </div>
+                        ) : regularQuery.trim() && !regularBusy ? (
+                            <div className="cache-editor-empty-list">No regular items match &ldquo;{regularQuery.trim()}&rdquo;.</div>
+                        ) : null}
+                    </div>
+
+                    <div className="maker-saved-list">
+                        <div className="maker-sidebar-subhead">
+                            <span className="cache-editor-eyebrow">EDITED IN ITEM-GAMEPLAY.JSON ({editedRegularItems.length})</span>
+                        </div>
+                        {editedRegularItems.map((entry) => (
+                            <div key={entry.id} className={`maker-saved-row ${regularItemLoaded && activeId === entry.id ? "is-selected" : ""}`}>
+                                <button type="button" className="maker-saved-row-main" onClick={() => void loadRegularItem(entry.id)}>
+                                    <ItemIcon client={client} clientReady={clientReady} itemId={entry.id} size={22} />
+                                    <span className="cache-editor-result-id">#{entry.id}</span>
+                                    <span className="cache-editor-result-name">{entry.name}</span>
+                                    {entry.effectsCount > 0 ? <span className="maker-tab-badge">{entry.effectsCount} fx</span> : null}
+                                </button>
+                            </div>
+                        ))}
+                        {editedRegularItems.length === 0 ? (
+                            <div className="cache-editor-empty-list">No regular items edited in item-gameplay.json yet. Search above to pick one.</div>
+                        ) : null}
+                    </div>
+                </>
+            ) : (
+                <>
+                    <div className="cache-editor-section-heading cache-editor-definitions-heading">
+                        <div>
+                            <span className="cache-editor-eyebrow">{kind === "npc" ? "CUSTOM NPC MAKER" : "CUSTOM ITEM MAKER"}</span>
+                            <strong>{kind === "npc" ? "My custom NPCs" : "My custom items"}</strong>
+                        </div>
+                        <button type="button" className="cache-editor-create-button" onClick={startNewBlank}>+ New</button>
+                    </div>
+
+                    <div className="maker-saved-list">
+                        {savedSidebarEntries.map((entry) => (
+                            <div key={entry.id} className={`maker-saved-row ${activeId === entry.id ? "is-selected" : ""}`}>
+                                <button type="button" className="maker-saved-row-main" onClick={entry.onOpen}>
+                                    {kind === "item" ? (
+                                        <ItemIcon
+                                            client={client}
+                                            clientReady={clientReady}
+                                            itemId={entry.id}
+                                            dropModel={entry.dropModel}
+                                            refreshKey={customIconRevision}
+                                            size={22}
+                                        />
+                                    ) : null}
+                                    <span className="cache-editor-result-id">#{entry.id}</span>
+                                    <span className="cache-editor-result-name">{entry.name}</span>
+                                </button>
+                                <button type="button" className="maker-saved-duplicate" title={`Duplicate ${kind} #${entry.id} to a new ID`} aria-label={`Duplicate ${kind} ${entry.id}`} onClick={entry.onDuplicate}>Copy</button>
+                                <button type="button" className="maker-saved-delete" title={`Delete from ${kind === "item" ? "custom-items.json" : "custom-npcs.json"}`} aria-label={`Delete ${kind} ${entry.id}`} onClick={() => void deleteSavedEntry(entry.id, entry.name)}>×</button>
+                            </div>
+                        ))}
+                        {savedSidebarEntries.length === 0 ? (
+                            <div className="cache-editor-empty-list">No custom {kind}s in {kind === "item" ? "custom-items.json" : "custom-npcs.json"} yet.</div>
+                        ) : null}
+                    </div>
+
+                    <div className="maker-base-box">
+                        <span className="cache-editor-eyebrow">BASE {kind === "npc" ? "NPC" : "ITEM"} (OPTIONAL)</span>
+                        <p className="cache-editor-help">
+                            {kind === "item"
+                                ? "Type an item name or ID to inherit its drop & worn models, slot, weapon style, bonuses, requirements, alch values, and camera."
+                                : "Type an NPC name or ID to inherit its models, stance & combat animations, stats, and actions."}
+                        </p>
+                        {activeBaseId !== null ? (
+                            <div className="cache-editor-selected-base">
+                                <div>
+                                    <span className="cache-editor-source-badge">Base #{activeBaseId}</span>
+                                    <strong>{activeBaseName ?? `${kind} ${activeBaseId}`}</strong>
+                                </div>
+                                <button
+                                    type="button"
+                                    className="cache-editor-secondary-button"
+                                    onClick={() => {
+                                        if (kind === "npc") setNpcDraft((current) => ({ ...current, baseId: null, baseName: null }));
+                                        else setItemDraft((current) => ({ ...current, baseId: null, baseName: null }));
+                                    }}
+                                >
+                                    Clear
+                                </button>
+                            </div>
+                        ) : null}
+                        <div className="cache-editor-inline-control">
+                            <input
+                                type="search"
+                                aria-label={`Search base ${kind} by name or ID`}
+                                placeholder={kind === "item" ? "Type weapon/item name or ID…" : "Type NPC name or ID…"}
+                                value={baseQuery}
+                                onChange={(event) => setBaseQuery(event.target.value)}
+                                onKeyDown={(event) => { if (event.key === "Enter") void searchBases(); }}
+                                style={{ flex: 1 }}
+                            />
+                            {baseBusy ? <span className="maker-search-spinner" aria-live="polite">Searching…</span> : null}
+                        </div>
+                        {baseHits.length > 0 ? (
+                            <div className="maker-base-hits">
+                                {baseHits.map((hit) => (
+                                    <button type="button" key={`${hit.kind}:${hit.id}`} className="cache-editor-base-result maker-item-search-row" onClick={() => void applyBase(hit)}>
+                                        {hit.kind === "item" ? <ItemIcon client={client} clientReady={clientReady} itemId={hit.id} size={24} /> : null}
+                                        <span className="cache-editor-result-id">#{hit.id}</span>
+                                        <span className="cache-editor-result-name">{hit.name ?? "Unnamed"}</span>
+                                        {hit.kind === "item" ? renderCategoryPill(hit.category) : null}
+                                        <span className="cache-editor-base-result-action">Use base</span>
+                                    </button>
+                                ))}
+                            </div>
+                        ) : null}
+                    </div>
+                </>
+            )}
+        </aside>
+    );
+
+    const activeEffectCount = itemDraft.effects.filter((entry) => entry.enabled !== false).length;
+
+    const addWeaponEffect = (type: WeaponEffectType) => {
+        setItemDraft((current) => {
+            if (current.effects.length >= 16) return current;
+            return { ...current, effects: [...current.effects, createDefaultWeaponEffect(type)] };
+        });
+    };
+
+    const updateWeaponEffect = (index: number, updater: (effect: WeaponEffect) => WeaponEffect) => {
+        setItemDraft((current) => ({
+            ...current,
+            effects: current.effects.map((entry, idx) => (idx === index ? updater(entry) : entry)),
+        }));
+    };
+
+    const removeWeaponEffect = (index: number) => {
+        setItemDraft((current) => ({
+            ...current,
+            effects: current.effects.filter((_, idx) => idx !== index),
+        }));
+    };
+
+    const weaponOnlyTabs: ReadonlyArray<{ id: MakerTab; label: string; badge?: string }> = isItemWeapon
+        ? [
+            { id: "effects", label: "Weapon Effects", ...(activeEffectCount > 0 ? { badge: String(activeEffectCount) } : {}) },
+            { id: "special", label: "Special Attack", ...(itemDraft.specialFrom > 0 ? { badge: `${itemDraft.specialEnergy}%` } : {}) },
+        ]
+        : [];
+
+    const formTabs: ReadonlyArray<{ id: MakerTab; label: string; badge?: string }> = kind === "item"
+        ? (isEditingRegularItem
+            ? [
+                { id: "gameplay", label: "Equipment & Stats" },
+                ...weaponOnlyTabs,
+                { id: "secondary", label: "Value & Examine" },
+            ]
+            : [
+                { id: "models", label: "Models & Identity" },
+                { id: "gameplay", label: "Equipment & Stats" },
+                ...weaponOnlyTabs,
+                { id: "secondary", label: "Value & Camera" },
+                { id: "recolors", label: "Recolors", ...(activeRecolorCount > 0 ? { badge: String(activeRecolorCount) } : {}) },
+            ])
+        : [
+            { id: "models", label: "Models & Identity" },
+            { id: "gameplay", label: "Combat & Stats" },
+            { id: "secondary", label: "Animations" },
+            { id: "recolors", label: "Recolors", ...(activeRecolorCount > 0 ? { badge: String(activeRecolorCount) } : {}) },
+        ];
+
+    return (
+        <div className={`maker-workspace ${sidebarHost ? "is-portaled" : ""}`}>
+            {sidebarHost ? createPortal(sidebarContent, sidebarHost) : sidebarContent}
+
+            <div className="maker-main">
+                <div className="cache-editor-detail-header">
+                    <div className="cache-editor-current-definition">
+                        <span className="cache-editor-eyebrow">
+                            {isEditingRegularItem ? "REGULAR OSRS ITEM (ITEM-GAMEPLAY.JSON)" : kind === "npc" ? "CUSTOM NPC" : "CUSTOM ITEM"}
+                        </span>
+                        <div className="maker-header-title-row">
+                            {kind === "item" && (!isEditingRegularItem || regularItemLoaded) ? (
+                                <ItemIcon
+                                    client={client}
+                                    clientReady={clientReady}
+                                    itemId={activeId}
+                                    dropModel={activeCustomDropIcon}
+                                    refreshKey={customIconRevision}
+                                    size={28}
+                                />
+                            ) : null}
+                            <strong>{isEditingRegularItem ? (regularItemLoaded ? activeName : "Select a regular item to edit") : (activeName || `New custom ${kind}`)}</strong>
+                            {kind === "item" && (!isEditingRegularItem || regularItemLoaded) ? renderCategoryPill(itemCategory) : null}
+                        </div>
+                        <span className="cache-editor-definition-meta">
+                            {isEditingRegularItem
+                                ? (regularItemLoaded ? `Regular item · ID ${activeId} · overwrites item-gameplay.json (cache models stay untouched)` : "Search by name or ID in the sidebar to edit any OSRS item")
+                                : `${kind} · ID ${activeId}${activeBaseId !== null ? ` · based on #${activeBaseId} (${activeBaseName ?? "cache"})` : " · blank defaults"}`}
+                        </span>
+                    </div>
+                    <div className="maker-header-actions">
+                        {isEditingRegularItem ? (
+                            <button type="button" className="cache-editor-secondary-button" disabled={!regularItemLoaded} onClick={duplicateCurrentDraft}>
+                                Duplicate as custom item
+                            </button>
+                        ) : (
+                            <>
+                                <button type="button" className="cache-editor-secondary-button" onClick={duplicateCurrentDraft}>
+                                    Duplicate {kind === "npc" ? "NPC" : "item"}
+                                </button>
+                                <button type="button" className="cache-editor-secondary-button" onClick={() => setPickerTarget({
+                                    label: kind === "npc" ? "Browse & preview custom models (add to NPC)" : "Browse & preview custom models (set Drop/Inventory model)",
+                                    apply: (picked) => {
+                                        if (kind === "npc") setNpcDraft((current) => ({ ...current, modelIds: [...current.modelIds, picked] }));
+                                        else setItemDraft((current) => ({ ...current, model: picked }));
+                                    },
+                                })}>
+                                    Browse Assets / Unloaded Models
+                                </button>
+                            </>
+                        )}
+                    </div>
+                </div>
+
+                {error ? <div className="cache-editor-alert" role="alert">{error}</div> : null}
+                {status ? <div className="cache-editor-status-message" aria-live="polite">{status}</div> : null}
+
+                <div className={`maker-content-grid ${kind === "item" ? "is-dual-preview" : ""}`}>
+                    {/* Pinned Live 3D Preview column: dual Drop + Worn viewports for Items, Body/Head for NPCs */}
+                    <section className="maker-preview-column" aria-label="Live 3D previews">
+                        {kind === "item" ? (
+                            <div className="maker-dual-viewports">
+                                <LiveModelViewport
+                                    title="Drop / Inventory model"
+                                    subtitle={itemDraft.model ? formatModelSlotRef(itemDraft.model) : "No drop model"}
+                                    emptyText="Assign an Inventory / Drop model to preview."
+                                    size={240}
+                                    kind="item"
+                                    id={itemDraft.id}
+                                    spec={itemDropSpec}
+                                    extraModels={modelCache.extraModels}
+                                    client={client}
+                                    clientReady={clientReady}
+                                    resetKey={previewResetKey}
+                                />
+                                <LiveModelViewport
+                                    title="Worn model"
+                                    subtitle={wornView === "male" ? "Male worn" : wornView === "female" ? "Female worn" : wornView === "maleHead" ? "Male head" : "Female head"}
+                                    emptyText={`Assign a ${wornView === "male" ? "Male worn" : wornView === "female" ? "Female worn" : wornView === "maleHead" ? "Male chathead" : "Female chathead"} model to preview.`}
+                                    size={240}
+                                    kind="item"
+                                    id={itemDraft.id}
+                                    spec={itemWornSpec}
+                                    extraModels={modelCache.extraModels}
+                                    client={client}
+                                    clientReady={clientReady}
+                                    resetKey={`${previewResetKey}:${wornView}`}
+                                    headerRight={
+                                        <div className="maker-segmented-mini" role="group" aria-label="Worn view variant">
+                                            {([
+                                                ["male", "Male"],
+                                                ["female", "Female"],
+                                                ["maleHead", "M Head"],
+                                                ["femaleHead", "F Head"],
+                                            ] as const).map(([key, label]) => (
+                                                <button
+                                                    type="button"
+                                                    key={key}
+                                                    className={`maker-seg-btn ${wornView === key ? "is-selected" : ""}`}
+                                                    onClick={() => setWornView(key)}
+                                                >
+                                                    {label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    }
+                                />
+                            </div>
+                        ) : (
+                            <LiveModelViewport
+                                title={npcView === "chathead" ? "NPC Chathead" : "NPC Body"}
+                                subtitle={`${npcView === "chathead" ? npcDraft.chatheadModelIds.length : npcDraft.modelIds.length} model(s)`}
+                                emptyText={npcView === "chathead" ? "Add a chathead model to preview." : "Add a body model to preview."}
+                                size={290}
+                                kind="npc"
+                                id={npcDraft.id}
+                                spec={npcPreviewSpec}
+                                extraModels={modelCache.extraModels}
+                                client={client}
+                                clientReady={clientReady}
+                                resetKey={`${previewResetKey}:${npcView}`}
+                                headerRight={
+                                    <div className="maker-segmented-mini" role="group" aria-label="NPC view">
+                                        <button type="button" className={`maker-seg-btn ${npcView === "body" ? "is-selected" : ""}`} onClick={() => setNpcView("body")}>Body</button>
+                                        <button type="button" className={`maker-seg-btn ${npcView === "chathead" ? "is-selected" : ""}`} onClick={() => setNpcView("chathead")}>Chathead</button>
+                                    </div>
+                                }
+                                footerExtra={npcView === "body" ? (
+                                    <div className="maker-preview-anim-bar">
+                                        <label htmlFor="maker-npc-preview-anim">Anim</label>
+                                        <select id="maker-npc-preview-anim" value={npcAnimRole} onChange={(event) => { setNpcAnimRole(event.target.value as typeof npcAnimRole); setFrame(0); }}>
+                                            <option value="idle">Idle ({npcDraft.idleSeqId})</option>
+                                            <option value="walk">Walk ({npcDraft.walkSeqId})</option>
+                                            <option value="run">Run ({npcDraft.runSeqId})</option>
+                                            <option value="attack">Attack ({npcDraft.attackAnim})</option>
+                                            <option value="block">Block ({npcDraft.blockAnim})</option>
+                                            <option value="death">Death ({npcDraft.deathAnim})</option>
+                                            <option value="none">Still pose</option>
+                                        </select>
+                                        {frames > 1 ? (
+                                            <button type="button" className="cache-editor-secondary-button maker-mini-btn" onClick={() => setPlaying((p) => !p)}>
+                                                {playing ? "Pause" : "Play"}
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                ) : null}
+                            />
+                        )}
+
+                        {pendingImports.length > 0 ? (
+                            <div className="maker-unloaded-note">
+                                <strong>{pendingImports.length} custom model{pendingImports.length === 1 ? "" : "s"} not loaded in cache</strong>
+                                <span>Previewing directly from <code>server/data/models/</code>. Saving writes {pendingImports.length === 1 ? "its" : "their"} path directly into <code>{kind === "item" ? "custom-items.json" : "custom-npcs.json"}</code>.</span>
+                            </div>
+                        ) : null}
+                    </section>
+
+                    {/* Polished Form Tabs column */}
+                    <section className="maker-form-column">
+                        <div className="maker-form-tabs" role="tablist" aria-label={`${kind === "npc" ? "NPC" : "Item"} Maker sections`}>
+                            {formTabs.map((entry) => (
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    key={entry.id}
+                                    aria-selected={activeTab === entry.id}
+                                    className={`maker-form-tab ${activeTab === entry.id ? "is-selected" : ""}`}
+                                    onClick={() => setActiveTab(entry.id)}
+                                >
+                                    <span>{entry.label}</span>
+                                    {entry.badge ? <span className="maker-tab-badge">{entry.badge}</span> : null}
+                                </button>
+                            ))}
+                        </div>
+
+                        <div className="maker-form-body">
+                            {/* ============ NPC MAKER TABS ============ */}
+                            {kind === "npc" && activeTab === "models" ? (
+                                <div className="maker-stack">
+                                    <section className="maker-card">
+                                        <h3>Identity</h3>
+                                        <div className="maker-grid-2">
+                                            <label className="maker-field">
+                                                <span>Custom NPC ID</span>
+                                                <input type="number" min={50000} max={65534} value={npcDraft.id} onChange={(e) => setNpcDraft((c) => ({ ...c, id: Number(e.target.value) }))} />
+                                            </label>
+                                            <label className="maker-field">
+                                                <span>Name</span>
+                                                <input value={npcDraft.name} placeholder="e.g. Obsidian guardian" onChange={(e) => setNpcDraft((c) => ({ ...c, name: e.target.value }))} />
+                                            </label>
+                                        </div>
+                                        <label className="maker-field">
+                                            <span>Examine text</span>
+                                            <input value={npcDraft.desc} placeholder="A fearsome custom creature." onChange={(e) => setNpcDraft((c) => ({ ...c, desc: e.target.value }))} />
+                                        </label>
+                                        <div className="maker-grid-3">
+                                            <label className="maker-field"><span>Tile size</span><input type="number" min={1} max={8} value={npcDraft.size} onChange={(e) => setNpcDraft((c) => ({ ...c, size: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Width scale (128 = 100%)</span><input type="number" min={1} max={1024} value={npcDraft.widthScale} onChange={(e) => setNpcDraft((c) => ({ ...c, widthScale: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Height scale (128 = 100%)</span><input type="number" min={1} max={1024} value={npcDraft.heightScale} onChange={(e) => setNpcDraft((c) => ({ ...c, heightScale: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Ambient</span><input type="number" min={-128} max={127} value={npcDraft.ambient} onChange={(e) => setNpcDraft((c) => ({ ...c, ambient: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Contrast</span><input type="number" min={-128} max={127} value={npcDraft.contrast} onChange={(e) => setNpcDraft((c) => ({ ...c, contrast: Number(e.target.value) }))} /></label>
+                                        </div>
+                                    </section>
+
+                                    {renderNpcModelList("Body models (modelIds)", npcDraft.modelIds, (next) => setNpcDraft((c) => ({ ...c, modelIds: next })))}
+                                    {renderNpcModelList("Chathead models (chatheadModelIds)", npcDraft.chatheadModelIds, (next) => setNpcDraft((c) => ({ ...c, chatheadModelIds: next })))}
+
+                                    <section className="maker-card">
+                                        <h3>Right-click actions & flags</h3>
+                                        <div className="maker-grid-5">
+                                            {npcDraft.actions.map((action, index) => (
+                                                <label className="maker-field" key={index}>
+                                                    <span>Op {index + 1}</span>
+                                                    <input
+                                                        value={action ?? ""}
+                                                        placeholder={index === 1 ? "Attack" : "None"}
+                                                        onChange={(e) => {
+                                                            const next = [...npcDraft.actions];
+                                                            next[index] = e.target.value.trim() ? e.target.value : null;
+                                                            setNpcDraft((c) => ({ ...c, actions: next }));
+                                                        }}
+                                                    />
+                                                </label>
+                                            ))}
+                                        </div>
+                                        <div className="maker-checks">
+                                            {([
+                                                ["isVisible", "Visible"],
+                                                ["isClickable", "Clickable"],
+                                                ["isInteractable", "Interactable"],
+                                                ["isClipped", "Clipped"],
+                                                ["drawMapDot", "Minimap dot"],
+                                                ["isFollower", "Follower / pet"],
+                                            ] as const).map(([key, label]) => (
+                                                <label key={key} className="maker-check">
+                                                    <input type="checkbox" checked={npcDraft[key]} onChange={(e) => setNpcDraft((c) => ({ ...c, [key]: e.target.checked }))} />
+                                                    <span>{label}</span>
+                                                </label>
+                                            ))}
+                                        </div>
+                                    </section>
+                                </div>
+                            ) : null}
+
+                            {kind === "npc" && activeTab === "gameplay" ? (
+                                <div className="maker-stack">
+                                    <section className="maker-card">
+                                        <h3>Combat presets</h3>
+                                        <div className="maker-chip-row">
+                                            {NPC_COMBAT_PRESETS.map((preset) => (
+                                                <button
+                                                    type="button"
+                                                    key={preset.id}
+                                                    className="cache-editor-secondary-button"
+                                                    onClick={() => setNpcDraft((c) => ({ ...c, ...preset.values }))}
+                                                >
+                                                    {preset.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </section>
+
+                                    <section className="maker-card">
+                                        <h3>Combat stats</h3>
+                                        <div className="maker-grid-3">
+                                            <label className="maker-field">
+                                                <span>Attack style</span>
+                                                <select value={npcDraft.attackType} onChange={(e) => setNpcDraft((c) => ({ ...c, attackType: e.target.value as NpcMakerDraft["attackType"] }))}>
+                                                    <option value="MELEE">Melee</option>
+                                                    <option value="RANGED">Ranged</option>
+                                                    <option value="MAGIC">Magic</option>
+                                                </select>
+                                            </label>
+                                            <label className="maker-field"><span>Combat level</span><input type="number" min={0} max={9999} value={npcDraft.combatLevel} onChange={(e) => setNpcDraft((c) => ({ ...c, combatLevel: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Hitpoints</span><input type="number" min={1} max={1000000} value={npcDraft.hitpoints} onChange={(e) => setNpcDraft((c) => ({ ...c, hitpoints: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Max hit</span><input type="number" min={0} max={10000} value={npcDraft.maxHit} onChange={(e) => setNpcDraft((c) => ({ ...c, maxHit: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Attack speed (ticks)</span><input type="number" min={1} max={100} value={npcDraft.attackSpeed} onChange={(e) => setNpcDraft((c) => ({ ...c, attackSpeed: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Attack level</span><input type="number" min={0} max={9999} value={npcDraft.attackLevel} onChange={(e) => setNpcDraft((c) => ({ ...c, attackLevel: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Strength level</span><input type="number" min={0} max={9999} value={npcDraft.strengthLevel} onChange={(e) => setNpcDraft((c) => ({ ...c, strengthLevel: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Defence level</span><input type="number" min={0} max={9999} value={npcDraft.defenceLevel} onChange={(e) => setNpcDraft((c) => ({ ...c, defenceLevel: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Ranged level</span><input type="number" min={0} max={9999} value={npcDraft.rangedLevel} onChange={(e) => setNpcDraft((c) => ({ ...c, rangedLevel: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Magic level</span><input type="number" min={0} max={9999} value={npcDraft.magicLevel} onChange={(e) => setNpcDraft((c) => ({ ...c, magicLevel: Number(e.target.value) }))} /></label>
+                                        </div>
+                                    </section>
+
+                                    <section className="maker-card">
+                                        <h3>Behaviour & timing</h3>
+                                        <div className="maker-grid-3">
+                                            <label className="maker-field"><span>Respawn delay (ticks)</span><input type="number" min={0} max={10000} value={npcDraft.respawn} onChange={(e) => setNpcDraft((c) => ({ ...c, respawn: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Wander radius (tiles)</span><input type="number" min={0} max={50} value={npcDraft.walkRadius} onChange={(e) => setNpcDraft((c) => ({ ...c, walkRadius: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Hunt range (tiles)</span><input type="number" min={0} max={50} value={npcDraft.huntRange} onChange={(e) => setNpcDraft((c) => ({ ...c, huntRange: Number(e.target.value) }))} /></label>
+                                        </div>
+                                        <div className="maker-checks">
+                                            {([
+                                                ["aggressive", "Aggressive"],
+                                                ["poisonous", "Inflicts poison"],
+                                                ["venomous", "Inflicts venom"],
+                                                ["immunePoison", "Immune to poison"],
+                                                ["immuneVenom", "Immune to venom"],
+                                            ] as const).map(([key, label]) => (
+                                                <label key={key} className="maker-check">
+                                                    <input type="checkbox" checked={npcDraft[key]} onChange={(e) => setNpcDraft((c) => ({ ...c, [key]: e.target.checked }))} />
+                                                    <span>{label}</span>
+                                                </label>
+                                            ))}
+                                        </div>
+                                    </section>
+
+                                    <section className="maker-card">
+                                        <h3>Copy gameplay from another NPC</h3>
+                                        <div className="cache-editor-inline-control">
+                                            <select value={copyNpcGroup} onChange={(e) => setCopyNpcGroup(e.target.value as NpcCopyGroup)}>
+                                                {NPC_COPY_GROUPS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+                                            </select>
+                                            <input type="search" placeholder="Type donor NPC name or ID…" value={copyQuery} onChange={(e) => setCopyQuery(e.target.value)} style={{ flex: 1 }} />
+                                            {npcDraft.baseId !== null ? (
+                                                <button type="button" className="cache-editor-secondary-button" onClick={() => void applyCopyDonor(npcDraft.baseId!)}>Restore from base</button>
+                                            ) : null}
+                                        </div>
+                                        {copyHits.length > 0 ? (
+                                            <div className="maker-base-hits">
+                                                {copyHits.map((hit) => (
+                                                    <button type="button" key={hit.id} className="cache-editor-base-result maker-item-search-row" onClick={() => void applyCopyDonor(hit.id)}>
+                                                        <ItemIcon client={client} clientReady={clientReady} itemId={hit.id} size={24} />
+                                                        <span className="cache-editor-result-id">#{hit.id}</span>
+                                                        <span className="cache-editor-result-name">{hit.name ?? "Unnamed"}</span>
+                                                        {renderCategoryPill(hit.category)}
+                                                        <span className="cache-editor-base-result-action">Copy group</span>
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        ) : null}
+                                    </section>
+                                </div>
+                            ) : null}
+
+                            {kind === "npc" && activeTab === "secondary" ? (
+                                <div className="maker-stack">
+                                    <section className="maker-card">
+                                        <h3>Movement & combat sequences</h3>
+                                        <div className="maker-grid-2">
+                                            {([
+                                                ["idleSeqId", "Idle sequence", "idle"],
+                                                ["walkSeqId", "Walk sequence", "walk"],
+                                                ["runSeqId", "Run sequence", "run"],
+                                                ["turnLeftSeqId", "Turn left sequence", null],
+                                                ["turnRightSeqId", "Turn right sequence", null],
+                                                ["attackAnim", "Attack animation (server)", "attack"],
+                                                ["blockAnim", "Block animation (server)", "block"],
+                                                ["deathAnim", "Death animation (server)", "death"],
+                                            ] as const).map(([fieldKey, label, role]) => (
+                                                <div className="maker-field" key={fieldKey}>
+                                                    <span>{label}</span>
+                                                    <div className="cache-editor-inline-control">
+                                                        <input type="number" min={-1} max={65534} value={npcDraft[fieldKey]} onChange={(e) => setNpcDraft((c) => ({ ...c, [fieldKey]: Number(e.target.value) }))} style={{ flex: 1 }} />
+                                                        {role ? (
+                                                            <button type="button" className="cache-editor-secondary-button" onClick={() => { setNpcAnimRole(role); setNpcView("body"); setFrame(0); }}>Preview</button>
+                                                        ) : null}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </section>
+
+                                    <section className="maker-card">
+                                        <h3>Search cache sequences</h3>
+                                        <div className="cache-editor-inline-control">
+                                            <select value={seqTarget} onChange={(e) => setSeqTarget(e.target.value as typeof seqTarget)}>
+                                                <option value="idleSeqId">Assign to Idle</option>
+                                                <option value="walkSeqId">Assign to Walk</option>
+                                                <option value="runSeqId">Assign to Run</option>
+                                                <option value="attackAnim">Assign to Attack</option>
+                                                <option value="blockAnim">Assign to Block</option>
+                                                <option value="deathAnim">Assign to Death</option>
+                                            </select>
+                                            <input type="search" placeholder="Type sequence name or ID (e.g. human ready, 808)…" value={seqQuery} onChange={(e) => setSeqQuery(e.target.value)} style={{ flex: 1 }} />
+                                        </div>
+                                        {seqHits.length > 0 ? (
+                                            <div className="maker-base-hits">
+                                                {seqHits.map((hit) => (
+                                                    <button type="button" key={hit.id} className="cache-editor-base-result" onClick={() => { setNpcDraft((c) => ({ ...c, [seqTarget]: hit.id })); setSeqQuery(""); setSeqHits([]); }}>
+                                                        <span className="cache-editor-result-id">{hit.id}</span>
+                                                        <span className="cache-editor-result-name">{hit.name ?? "Unnamed"}</span>
+                                                        <span className="cache-editor-base-result-action">Use</span>
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        ) : null}
+                                    </section>
+                                </div>
+                            ) : null}
+
+                            {/* ============ ITEM MAKER TABS ============ */}
+                            {kind === "item" && activeTab === "models" ? (
+                                <div className="maker-stack">
+                                    <section className="maker-card">
+                                        <h3>Identity</h3>
+                                        <div className="maker-grid-2">
+                                            <label className="maker-field">
+                                                <span>Custom Item ID</span>
+                                                <input type="number" min={50000} max={65534} value={itemDraft.id} onChange={(e) => setItemDraft((c) => ({ ...c, id: Number(e.target.value) }))} />
+                                            </label>
+                                            <label className="maker-field">
+                                                <span>Name</span>
+                                                <input value={itemDraft.name} placeholder="e.g. Dragonic katana" onChange={(e) => setItemDraft((c) => ({ ...c, name: e.target.value }))} />
+                                            </label>
+                                        </div>
+                                        <label className="maker-field">
+                                            <span>Examine text</span>
+                                            <input value={itemDraft.examine} placeholder="A custom item forged outside the cache." onChange={(e) => setItemDraft((c) => ({ ...c, examine: e.target.value }))} />
+                                        </label>
+                                    </section>
+
+                                    <section className="maker-card">
+                                        <div className="maker-card-header">
+                                            <h3>Item models (cache, assets & unloaded library .dat)</h3>
+                                            <button
+                                                type="button"
+                                                className="cache-editor-secondary-button"
+                                                onClick={() => setItemDraft((c) => ({
+                                                    ...c,
+                                                    femaleModel: c.maleModel,
+                                                    femaleModel1: c.maleModel1,
+                                                    femaleModel2: c.maleModel2,
+                                                    femaleHeadModel: c.maleHeadModel,
+                                                }))}
+                                            >
+                                                Copy Male → Female
+                                            </button>
+                                        </div>
+                                        <div className="maker-model-list">
+                                            {renderItemModelRow("Inventory / Drop model", itemDraft.model, (next) => setItemDraft((c) => ({ ...c, model: next })))}
+                                            {renderItemModelRow("Male worn (primary)", itemDraft.maleModel, (next) => setItemDraft((c) => ({ ...c, maleModel: next })))}
+                                            {renderItemModelRow("Male worn (extra 1)", itemDraft.maleModel1, (next) => setItemDraft((c) => ({ ...c, maleModel1: next })))}
+                                            {renderItemModelRow("Male worn (extra 2)", itemDraft.maleModel2, (next) => setItemDraft((c) => ({ ...c, maleModel2: next })))}
+                                            {renderItemModelRow("Female worn (primary)", itemDraft.femaleModel, (next) => setItemDraft((c) => ({ ...c, femaleModel: next })))}
+                                            {renderItemModelRow("Female worn (extra 1)", itemDraft.femaleModel1, (next) => setItemDraft((c) => ({ ...c, femaleModel1: next })))}
+                                            {renderItemModelRow("Female worn (extra 2)", itemDraft.femaleModel2, (next) => setItemDraft((c) => ({ ...c, femaleModel2: next })))}
+                                            {renderItemModelRow("Male chathead model", itemDraft.maleHeadModel, (next) => setItemDraft((c) => ({ ...c, maleHeadModel: next })))}
+                                            {renderItemModelRow("Female chathead model", itemDraft.femaleHeadModel, (next) => setItemDraft((c) => ({ ...c, femaleHeadModel: next })))}
+                                        </div>
+                                    </section>
+
+                                    <section className="maker-card">
+                                        <h3>Model scale, lighting & actions</h3>
+                                        <div className="maker-grid-5">
+                                            <label className="maker-field"><span>Resize X</span><input type="number" value={itemDraft.resizeX} onChange={(e) => setItemDraft((c) => ({ ...c, resizeX: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Resize Y</span><input type="number" value={itemDraft.resizeY} onChange={(e) => setItemDraft((c) => ({ ...c, resizeY: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Resize Z</span><input type="number" value={itemDraft.resizeZ} onChange={(e) => setItemDraft((c) => ({ ...c, resizeZ: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Ambient</span><input type="number" value={itemDraft.ambient} onChange={(e) => setItemDraft((c) => ({ ...c, ambient: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Contrast</span><input type="number" value={itemDraft.contrast} onChange={(e) => setItemDraft((c) => ({ ...c, contrast: Number(e.target.value) }))} /></label>
+                                        </div>
+                                        <div className="maker-grid-5" style={{ marginTop: 10 }}>
+                                            {itemDraft.inventoryActions.map((action, index) => (
+                                                <label className="maker-field" key={`inv:${index}`}>
+                                                    <span>Inv Op {index + 1}</span>
+                                                    <input
+                                                        value={action ?? ""}
+                                                        placeholder={index === 1 ? "Wield" : index === 4 ? "Drop" : "None"}
+                                                        onChange={(e) => {
+                                                            const next = [...itemDraft.inventoryActions];
+                                                            next[index] = e.target.value.trim() ? e.target.value : null;
+                                                            setItemDraft((c) => ({ ...c, inventoryActions: next }));
+                                                        }}
+                                                    />
+                                                </label>
+                                            ))}
+                                        </div>
+                                    </section>
+                                </div>
+                            ) : null}
+
+                            {kind === "item" && activeTab === "gameplay" ? (
+                                <div className="maker-stack">
+                                    <section className="maker-card">
+                                        <h3>Equipment slot & weapon style</h3>
+                                        <div className="maker-slot-grid" role="group" aria-label="Equipment slots">
+                                            {EQUIPMENT_SLOT_BUTTONS.map((slot) => (
+                                                <button
+                                                    type="button"
+                                                    key={slot.key}
+                                                    className={`cache-editor-chip ${EQUIPMENT_SLOTS[itemDraft.equipmentType] === slot.slot ? "is-selected" : ""}`}
+                                                    onClick={() => setItemDraft((c) => ({
+                                                        ...c,
+                                                        equipmentType: slot.key,
+                                                        inventoryActions: defaultInventoryActionsForSlot(slot.key),
+                                                    }))}
+                                                >
+                                                    {slot.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <div className="maker-grid-2" style={{ marginTop: 10 }}>
+                                            <label className="maker-field">
+                                                <span>Slot & body coverage</span>
+                                                <select
+                                                    value={itemDraft.equipmentType}
+                                                    onChange={(e) => {
+                                                        const nextSlot = e.target.value as EquipmentSlotKey;
+                                                        setItemDraft((c) => ({
+                                                            ...c,
+                                                            equipmentType: nextSlot,
+                                                            inventoryActions: defaultInventoryActionsForSlot(nextSlot),
+                                                        }));
+                                                    }}
+                                                >
+                                                    {(Object.keys(EQUIPMENT_SLOTS) as EquipmentSlotKey[]).map((key) => (
+                                                        <option key={key} value={key}>{key.replace(/_/g, " ")}</option>
+                                                    ))}
+                                                </select>
+                                            </label>
+                                            {itemDraft.equipmentType === "WEAPON" ? (
+                                                <label className="maker-field">
+                                                    <span>Weapon style</span>
+                                                    <select value={itemDraft.weaponInterface} onChange={(e) => setItemDraft((c) => ({ ...c, weaponInterface: e.target.value }))}>
+                                                        <option value="">Inherit base item style</option>
+                                                        {weaponInterfaces.map((iface) => <option key={iface} value={iface}>{iface.replace(/_/g, " ")}</option>)}
+                                                    </select>
+                                                </label>
+                                            ) : null}
+                                        </div>
+                                        {itemDraft.equipmentType === "WEAPON" ? (
+                                            <div className="maker-grid-3" style={{ marginTop: 10 }}>
+                                                <label className="maker-check">
+                                                    <input type="checkbox" checked={itemDraft.doubleHanded} onChange={(e) => setItemDraft((c) => ({ ...c, doubleHanded: e.target.checked }))} />
+                                                    <span>Two-handed (uses shield slot)</span>
+                                                </label>
+                                                <label className="maker-field"><span>Attack speed (ticks)</span><input type="number" min={1} max={20} value={itemDraft.attackSpeed} onChange={(e) => setItemDraft((c) => ({ ...c, attackSpeed: Number(e.target.value) }))} /></label>
+                                                <label className="maker-field"><span>Attack range (tiles)</span><input type="number" min={1} max={20} value={itemDraft.attackRange} onChange={(e) => setItemDraft((c) => ({ ...c, attackRange: Number(e.target.value) }))} /></label>
+                                            </div>
+                                        ) : null}
+                                    </section>
+
+                                    <section className={`maker-card ${bonusesActive ? "" : "maker-bonuses-disabled"}`}>
+                                        <div className="maker-card-header">
+                                            <div>
+                                                <h3>14 Equipment bonuses</h3>
+                                                {!bonusesActive ? (
+                                                    <span className="cache-editor-help">Disabled — this item has no combat stats.</span>
+                                                ) : null}
+                                            </div>
+                                            <div className="maker-effect-card-actions">
+                                                {bonusesActive ? (
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            className="cache-editor-secondary-button maker-mini-btn"
+                                                            onClick={() => setItemDraft((c) => ({ ...c, bonuses: Array(14).fill(0) }))}
+                                                        >
+                                                            Zero all
+                                                        </button>
+                                                        {!itemHasStats ? (
+                                                            <button
+                                                                type="button"
+                                                                className="cache-editor-secondary-button maker-mini-btn"
+                                                                onClick={() => setBonusesUnlocked(false)}
+                                                            >
+                                                                Disable
+                                                            </button>
+                                                        ) : null}
+                                                    </>
+                                                ) : (
+                                                    <button
+                                                        type="button"
+                                                        className="cache-editor-secondary-button maker-mini-btn"
+                                                        onClick={() => setBonusesUnlocked(true)}
+                                                    >
+                                                        Enable bonuses
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                        {BONUS_GROUPS.map((group) => (
+                                            <div key={group.title} style={{ marginBottom: 10 }}>
+                                                <div className="cache-editor-list-heading">{group.title}</div>
+                                                <div className="maker-grid-5">
+                                                    {group.indices.map((index) => (
+                                                        <label className="maker-field" key={index}>
+                                                            <span>{BONUS_LABELS[index]}</span>
+                                                            <input
+                                                                type="number"
+                                                                step={index === 12 ? 0.1 : 1}
+                                                                disabled={!bonusesActive}
+                                                                value={itemDraft.bonuses[index]}
+                                                                onChange={(e) => {
+                                                                    const next = [...itemDraft.bonuses];
+                                                                    next[index] = Number(e.target.value) || 0;
+                                                                    setItemDraft((c) => ({ ...c, bonuses: next }));
+                                                                }}
+                                                            />
+                                                        </label>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </section>
+
+                                    <section className="maker-card">
+                                        <h3>Wear requirements (24 skills)</h3>
+                                        <div className="maker-chip-row" style={{ marginBottom: 8 }}>
+                                            {([[0, 40], [1, 40], [4, 70], [6, 70]] as const).map(([skill, level]) => (
+                                                <button
+                                                    type="button"
+                                                    key={`${skill}:${level}`}
+                                                    className="cache-editor-secondary-button"
+                                                    onClick={() => setItemDraft((c) => {
+                                                        const reqs = [...c.requirements];
+                                                        reqs[skill] = level;
+                                                        return { ...c, requirements: reqs };
+                                                    })}
+                                                >
+                                                    {level} {SKILL_LABELS[skill]}
+                                                </button>
+                                            ))}
+                                            <button type="button" className="cache-editor-secondary-button" onClick={() => setItemDraft((c) => ({ ...c, requirements: Array(24).fill(0) }))}>Clear all</button>
+                                        </div>
+                                        {itemDraft.requirements.map((level, index) => level > 0 ? (
+                                            <div className="cache-editor-inline-control" key={index} style={{ marginBottom: 6 }}>
+                                                <span style={{ minWidth: 120 }}>{SKILL_LABELS[index]}</span>
+                                                <input
+                                                    type="number"
+                                                    min={0}
+                                                    max={126}
+                                                    value={level}
+                                                    onChange={(e) => setItemDraft((c) => {
+                                                        const reqs = [...c.requirements];
+                                                        reqs[index] = Number(e.target.value) || 0;
+                                                        return { ...c, requirements: reqs };
+                                                    })}
+                                                    style={{ width: 90 }}
+                                                />
+                                                <button type="button" className="cache-editor-secondary-button" onClick={() => setItemDraft((c) => {
+                                                    const reqs = [...c.requirements];
+                                                    reqs[index] = 0;
+                                                    return { ...c, requirements: reqs };
+                                                })}>Remove</button>
+                                            </div>
+                                        ) : null)}
+                                        <div className="cache-editor-inline-control" style={{ marginTop: 8 }}>
+                                            <select value={addSkillIndex} onChange={(e) => setAddSkillIndex(Number(e.target.value))}>
+                                                {SKILL_LABELS.map((skill, index) => <option key={skill} value={index}>{skill}</option>)}
+                                            </select>
+                                            <button
+                                                type="button"
+                                                className="cache-editor-secondary-button"
+                                                onClick={() => setItemDraft((c) => {
+                                                    const reqs = [...c.requirements];
+                                                    reqs[addSkillIndex] = reqs[addSkillIndex] || 1;
+                                                    return { ...c, requirements: reqs };
+                                                })}
+                                            >
+                                                + Add requirement
+                                            </button>
+                                        </div>
+                                    </section>
+                                </div>
+                            ) : null}
+
+                            {kind === "item" && activeTab === "effects" ? (
+                                <div className="maker-stack">
+                                    <section className="maker-card">
+                                        <div className="maker-card-header">
+                                            <h3>Add weapon effect</h3>
+                                            <span className="cache-editor-help">{itemDraft.effects.length} / 16</span>
+                                        </div>
+                                        <p className="cache-editor-help">
+                                            Stack status effects, passive or on-hit boosts, sustain, drains, or bonus procs on this weapon.
+                                            Saved inside <code>custom-items.json</code> and hot-reloaded on save for existing items.
+                                        </p>
+                                        <div className="maker-effect-preset-groups">
+                                            {([
+                                                ["status", "Status procs"],
+                                                ["boost", "Damage & Stat boosts"],
+                                                ["combat", "Sustain, Drain & Bonus hits"],
+                                            ] as const).map(([category, heading]) => (
+                                                <div key={category} className="maker-effect-preset-group">
+                                                    <span className="maker-effect-group-title">{heading}</span>
+                                                    <div className="maker-effect-presets">
+                                                        {WEAPON_EFFECT_PRESETS.filter((preset) => preset.category === category).map((preset) => (
+                                                            <button
+                                                                type="button"
+                                                                key={preset.type}
+                                                                title={preset.hint}
+                                                                disabled={itemDraft.effects.length >= 16}
+                                                                className="cache-editor-secondary-button maker-mini-btn"
+                                                                onClick={() => addWeaponEffect(preset.type)}
+                                                            >
+                                                                + {preset.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </section>
+
+                                    <section className="maker-card">
+                                        <div className="maker-card-header">
+                                            <h3>Active weapon effects ({itemDraft.effects.length})</h3>
+                                            {itemDraft.effects.length > 0 ? (
+                                                <button
+                                                    type="button"
+                                                    className="cache-editor-secondary-button maker-mini-btn"
+                                                    onClick={() => setItemDraft((c) => ({ ...c, effects: [] }))}
+                                                >
+                                                    Clear all
+                                                </button>
+                                            ) : null}
+                                        </div>
+
+                                        {itemDraft.effects.length === 0 ? (
+                                            <p className="cache-editor-help">
+                                                No weapon effects configured yet. Click any preset above (for example <strong>+ Poison</strong>, <strong>+ Venom</strong>, or <strong>+ Damage / Bane Boost</strong>) to add one.
+                                            </p>
+                                        ) : (
+                                            <div className="maker-effect-list">
+                                                {itemDraft.effects.map((effect, index) => {
+                                                    const preset = WEAPON_EFFECT_PRESETS.find((p) => p.type === effect.type);
+                                                    const isEnabled = effect.enabled !== false;
+                                                    return (
+                                                        <div key={`${effect.type}-${index}`} className={`maker-effect-card ${isEnabled ? "" : "is-disabled"}`}>
+                                                            <div className="maker-effect-card-head">
+                                                                <div className="maker-effect-card-title">
+                                                                    <strong>{preset?.label ?? effect.type}</strong>
+                                                                    <span className="maker-effect-summary">{summarizeWeaponEffect(effect)}</span>
+                                                                </div>
+                                                                <div className="maker-effect-card-actions">
+                                                                    <label className="maker-check">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={isEnabled}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => ({ ...cur, enabled: e.target.checked }))}
+                                                                        />
+                                                                        <span>Enabled</span>
+                                                                    </label>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="cache-editor-secondary-button maker-mini-btn"
+                                                                        onClick={() => removeWeaponEffect(index)}
+                                                                    >
+                                                                        Remove
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+
+                                                            {effect.type === "poison" ? (
+                                                                <div className="maker-grid-3">
+                                                                    <label className="maker-field">
+                                                                        <span>Poison strength</span>
+                                                                        <select
+                                                                            value={effect.tier}
+                                                                            onChange={(e) => {
+                                                                                const tier = e.target.value as WeaponPoisonTier;
+                                                                                updateWeaponEffect(index, (cur) => cur.type === "poison"
+                                                                                    ? (tier === "custom" ? { ...cur, tier, startDamage: cur.startDamage ?? 6 } : { type: "poison", enabled: cur.enabled, tier, chance: cur.chance })
+                                                                                    : cur);
+                                                                            }}
+                                                                        >
+                                                                            <option value="p">Regular (p · starts at 4)</option>
+                                                                            <option value="p+">Extra (p+ · starts at 5)</option>
+                                                                            <option value="p++">Super (p++ · starts at 6)</option>
+                                                                            <option value="custom">Custom starting hit</option>
+                                                                        </select>
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Proc chance (%)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={1}
+                                                                            max={100}
+                                                                            value={effect.chance}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "poison" ? { ...cur, chance: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    {effect.tier === "custom" ? (
+                                                                        <label className="maker-field">
+                                                                            <span>Starting hit (1–20)</span>
+                                                                            <input
+                                                                                type="number"
+                                                                                min={1}
+                                                                                max={20}
+                                                                                value={effect.startDamage ?? 6}
+                                                                                onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "poison" ? { ...cur, startDamage: Number(e.target.value) } : cur)}
+                                                                            />
+                                                                        </label>
+                                                                    ) : null}
+                                                                </div>
+                                                            ) : null}
+
+                                                            {effect.type === "venom" ? (
+                                                                <div className="maker-grid-2">
+                                                                    <label className="maker-field">
+                                                                        <span>Proc chance (%)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={1}
+                                                                            max={100}
+                                                                            value={effect.chance}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "venom" ? { ...cur, chance: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Starting venom hit (2–20)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={2}
+                                                                            max={20}
+                                                                            value={effect.startDamage}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "venom" ? { ...cur, startDamage: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                </div>
+                                                            ) : null}
+
+                                                            {effect.type === "burn" ? (
+                                                                <div className="maker-grid-3">
+                                                                    <label className="maker-field">
+                                                                        <span>Proc chance (%)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={1}
+                                                                            max={100}
+                                                                            value={effect.chance}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "burn" ? { ...cur, chance: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Total burn damage (1–50)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={1}
+                                                                            max={50}
+                                                                            value={effect.damage}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "burn" ? { ...cur, damage: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Severity</span>
+                                                                        <select
+                                                                            value={effect.severity}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "burn" ? { ...cur, severity: e.target.value as WeaponBurnSeverity } : cur)}
+                                                                        >
+                                                                            <option value="normal">Normal burn</option>
+                                                                            <option value="incendiary">Incendiary (bypasses normal immunity)</option>
+                                                                        </select>
+                                                                    </label>
+                                                                </div>
+                                                            ) : null}
+
+                                                            {effect.type === "freeze" ? (
+                                                                <div className="maker-grid-2">
+                                                                    <label className="maker-field">
+                                                                        <span>Proc chance (%)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={1}
+                                                                            max={100}
+                                                                            value={effect.chance}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "freeze" ? { ...cur, chance: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Freeze duration (ticks, 1–50)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={1}
+                                                                            max={50}
+                                                                            value={effect.ticks}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "freeze" ? { ...cur, ticks: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                </div>
+                                                            ) : null}
+
+                                                            {effect.type === "damage_boost" ? (
+                                                                <div className="maker-grid-4">
+                                                                    <label className="maker-field">
+                                                                        <span>Combat style</span>
+                                                                        <select
+                                                                            value={effect.style}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "damage_boost" ? { ...cur, style: e.target.value as WeaponBoostStyle } : cur)}
+                                                                        >
+                                                                            <option value="all">All styles</option>
+                                                                            <option value="melee">Melee</option>
+                                                                            <option value="ranged">Ranged</option>
+                                                                            <option value="magic">Magic</option>
+                                                                        </select>
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Target filter</span>
+                                                                        <select
+                                                                            value={effect.target}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "damage_boost" ? { ...cur, target: e.target.value as WeaponTargetCategory } : cur)}
+                                                                        >
+                                                                            {WEAPON_TARGET_CATEGORIES.map((opt) => (
+                                                                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                                                            ))}
+                                                                        </select>
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Damage % (-50..200)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={-50}
+                                                                            max={200}
+                                                                            value={effect.damagePercent}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "damage_boost" ? { ...cur, damagePercent: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Accuracy % (-50..200)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={-50}
+                                                                            max={200}
+                                                                            value={effect.accuracyPercent}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "damage_boost" ? { ...cur, accuracyPercent: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                </div>
+                                                            ) : null}
+
+                                                            {effect.type === "stat_boost" ? (
+                                                                <div className="maker-grid-4">
+                                                                    <label className="maker-field">
+                                                                        <span>Trigger</span>
+                                                                        <select
+                                                                            value={effect.trigger}
+                                                                            onChange={(e) => {
+                                                                                const trigger = e.target.value as "passive" | "on_hit";
+                                                                                updateWeaponEffect(index, (cur) => cur.type === "stat_boost"
+                                                                                    ? (trigger === "on_hit" ? { ...cur, trigger, chance: cur.chance ?? 25 } : { type: "stat_boost", enabled: cur.enabled, trigger, skill: cur.skill, amount: cur.amount, percent: cur.percent })
+                                                                                    : cur);
+                                                                            }}
+                                                                        >
+                                                                            <option value="passive">Passive (while wielded)</option>
+                                                                            <option value="on_hit">On hit (temporary)</option>
+                                                                        </select>
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Skill</span>
+                                                                        <select
+                                                                            value={effect.skill}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "stat_boost" ? { ...cur, skill: e.target.value as WeaponBoostSkill } : cur)}
+                                                                        >
+                                                                            {WEAPON_BOOST_SKILLS.map((opt) => (
+                                                                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                                                            ))}
+                                                                        </select>
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Flat levels (0–30)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={0}
+                                                                            max={30}
+                                                                            value={effect.amount}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "stat_boost" ? { ...cur, amount: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>% of base (0–50)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={0}
+                                                                            max={50}
+                                                                            value={effect.percent}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "stat_boost" ? { ...cur, percent: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    {effect.trigger === "on_hit" ? (
+                                                                        <label className="maker-field">
+                                                                            <span>Proc chance (%)</span>
+                                                                            <input
+                                                                                type="number"
+                                                                                min={1}
+                                                                                max={100}
+                                                                                value={effect.chance ?? 25}
+                                                                                onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "stat_boost" ? { ...cur, chance: Number(e.target.value) } : cur)}
+                                                                            />
+                                                                        </label>
+                                                                    ) : null}
+                                                                </div>
+                                                            ) : null}
+
+                                                            {effect.type === "lifesteal" ? (
+                                                                <div className="maker-grid-4">
+                                                                    <label className="maker-field">
+                                                                        <span>Proc chance (%)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={1}
+                                                                            max={100}
+                                                                            value={effect.chance}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "lifesteal" ? { ...cur, chance: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Heal % of damage (1–100)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={1}
+                                                                            max={100}
+                                                                            value={effect.percent}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "lifesteal" ? { ...cur, percent: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Minimum HP healed</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={0}
+                                                                            max={50}
+                                                                            value={effect.minHeal}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "lifesteal" ? { ...cur, minHeal: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-check" style={{ alignSelf: "end", paddingBottom: 6 }}>
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={Boolean(effect.overheal)}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "lifesteal" ? { ...cur, overheal: e.target.checked } : cur)}
+                                                                        />
+                                                                        <span>Allow overheal (+15)</span>
+                                                                    </label>
+                                                                </div>
+                                                            ) : null}
+
+                                                            {effect.type === "prayer_restore" ? (
+                                                                <div className="maker-grid-3">
+                                                                    <label className="maker-field">
+                                                                        <span>Proc chance (%)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={1}
+                                                                            max={100}
+                                                                            value={effect.chance}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "prayer_restore" ? { ...cur, chance: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>% of damage restored</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={0}
+                                                                            max={100}
+                                                                            value={effect.percent}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "prayer_restore" ? { ...cur, percent: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Flat Prayer points</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={0}
+                                                                            max={50}
+                                                                            value={effect.flat}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "prayer_restore" ? { ...cur, flat: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                </div>
+                                                            ) : null}
+
+                                                            {effect.type === "stat_drain" ? (
+                                                                <div className="maker-grid-4">
+                                                                    <label className="maker-field">
+                                                                        <span>Proc chance (%)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={1}
+                                                                            max={100}
+                                                                            value={effect.chance}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "stat_drain" ? { ...cur, chance: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Target skill</span>
+                                                                        <select
+                                                                            value={effect.skill}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "stat_drain" ? { ...cur, skill: e.target.value as WeaponDrainSkill } : cur)}
+                                                                        >
+                                                                            {WEAPON_DRAIN_SKILLS.map((opt) => (
+                                                                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                                                            ))}
+                                                                        </select>
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>Flat levels (0–50)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={0}
+                                                                            max={50}
+                                                                            value={effect.flat}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "stat_drain" ? { ...cur, flat: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                    <label className="maker-field">
+                                                                        <span>% of current (0–50)</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            min={0}
+                                                                            max={50}
+                                                                            value={effect.percent}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "stat_drain" ? { ...cur, percent: Number(e.target.value) } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                </div>
+                                                            ) : null}
+
+                                                            {effect.type === "bonus_damage" ? (
+                                                                <div className="maker-stack">
+                                                                    <div className="maker-grid-4">
+                                                                        <label className="maker-field">
+                                                                            <span>Proc chance (%)</span>
+                                                                            <input
+                                                                                type="number"
+                                                                                min={1}
+                                                                                max={100}
+                                                                                value={effect.chance}
+                                                                                onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "bonus_damage" ? { ...cur, chance: Number(e.target.value) } : cur)}
+                                                                            />
+                                                                        </label>
+                                                                        <label className="maker-field">
+                                                                            <span>Min damage</span>
+                                                                            <input
+                                                                                type="number"
+                                                                                min={1}
+                                                                                max={100}
+                                                                                value={effect.minDamage}
+                                                                                onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "bonus_damage" ? { ...cur, minDamage: Number(e.target.value) } : cur)}
+                                                                            />
+                                                                        </label>
+                                                                        <label className="maker-field">
+                                                                            <span>Max damage</span>
+                                                                            <input
+                                                                                type="number"
+                                                                                min={1}
+                                                                                max={100}
+                                                                                value={effect.maxDamage}
+                                                                                onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "bonus_damage" ? { ...cur, maxDamage: Number(e.target.value) } : cur)}
+                                                                            />
+                                                                        </label>
+                                                                        <label className="maker-field">
+                                                                            <span>Spotanim GFX (-1 = none)</span>
+                                                                            <input
+                                                                                type="number"
+                                                                                min={-1}
+                                                                                max={65534}
+                                                                                value={effect.graphicId ?? -1}
+                                                                                onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "bonus_damage" ? { ...cur, graphicId: Number(e.target.value) } : cur)}
+                                                                            />
+                                                                        </label>
+                                                                    </div>
+                                                                    <label className="maker-field">
+                                                                        <span>Optional proc chat message</span>
+                                                                        <input
+                                                                            maxLength={120}
+                                                                            placeholder="e.g. A bolt of lightning arcs from your weapon!"
+                                                                            value={effect.message ?? ""}
+                                                                            onChange={(e) => updateWeaponEffect(index, (cur) => cur.type === "bonus_damage" ? { ...cur, message: e.target.value } : cur)}
+                                                                        />
+                                                                    </label>
+                                                                </div>
+                                                            ) : null}
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                    </section>
+                                </div>
+                            ) : null}
+
+                            {kind === "item" && activeTab === "special" ? (
+                                <div className="maker-stack">
+                                    <section className="maker-card">
+                                        <div className="maker-card-header">
+                                            <h3>Special Attack (listed by weapon name)</h3>
+                                            {itemDraft.specialFrom > 0 ? (
+                                                <button type="button" className="cache-editor-secondary-button" onClick={() => setItemDraft((c) => ({ ...c, specialFrom: -1 }))}>Clear special</button>
+                                            ) : null}
+                                        </div>
+                                        <p className="cache-editor-help">
+                                            Choose any weapon with a registered special attack below. Filter automatically by typing the weapon name or item ID.
+                                        </p>
+                                        {itemDraft.specialFrom > 0 ? (
+                                            <div className="cache-editor-selected-base">
+                                                <div>
+                                                    <span className="cache-editor-asset-badge">Active special</span>
+                                                    <strong>{selectedSpecialWeapon ? selectedSpecialWeapon.name : `Weapon #${itemDraft.specialFrom}`}</strong>
+                                                    <span>Item #{itemDraft.specialFrom} · {itemDraft.specialEnergy}% energy</span>
+                                                </div>
+                                            </div>
+                                        ) : null}
+                                        <div className="maker-grid-2">
+                                            <label className="maker-field">
+                                                <span>Donor Weapon ID (-1 = none)</span>
+                                                <input type="number" min={-1} value={itemDraft.specialFrom} onChange={(e) => setItemDraft((c) => ({ ...c, specialFrom: Number(e.target.value) }))} />
+                                            </label>
+                                            <label className="maker-field">
+                                                <span>Special energy cost (%)</span>
+                                                <input type="number" min={1} max={100} value={itemDraft.specialEnergy} onChange={(e) => setItemDraft((c) => ({ ...c, specialEnergy: Number(e.target.value) }))} />
+                                            </label>
+                                        </div>
+
+                                        <div className="maker-field" style={{ marginTop: 4 }}>
+                                            <span>Filter special attacks by weapon name or ID ({filteredSpecialWeapons.length} of {specialWeapons.length})</span>
+                                            <input
+                                                type="search"
+                                                aria-label="Filter special attacks by weapon name or ID"
+                                                placeholder="Type weapon name or ID (e.g. Abyssal whip, Dragon dagger, Godsword, 5698)…"
+                                                value={specialQuery}
+                                                onChange={(e) => setSpecialQuery(e.target.value)}
+                                            />
+                                        </div>
+
+                                        <div className="maker-special-list" role="listbox" aria-label="Special attack weapons">
+                                            {filteredSpecialWeapons.map((weapon) => {
+                                                const active = itemDraft.specialFrom === weapon.id;
+                                                return (
+                                                    <button
+                                                        type="button"
+                                                        key={weapon.id}
+                                                        role="option"
+                                                        aria-selected={active}
+                                                        className={`maker-special-row ${active ? "is-selected" : ""}`}
+                                                        onClick={() => setItemDraft((c) => ({ ...c, specialFrom: weapon.id, specialEnergy: weapon.energy }))}
+                                                    >
+                                                        <span className="maker-special-name">
+                                                            <ItemIcon client={client} clientReady={clientReady} itemId={weapon.id} size={22} />
+                                                            <span>{weapon.name}</span>
+                                                        </span>
+                                                        <span className="maker-special-meta">
+                                                            <span className="cache-editor-mono">#{weapon.id}</span>
+                                                            <span className="maker-badge is-library">{weapon.energy}%</span>
+                                                        </span>
+                                                    </button>
+                                                );
+                                            })}
+                                            {filteredSpecialWeapons.length === 0 ? (
+                                                <div className="cache-editor-empty-list">
+                                                    {specialWeapons.length === 0 ? "No registered special-attack weapons loaded." : `No special-attack weapons match "${specialQuery}".`}
+                                                </div>
+                                            ) : null}
+                                        </div>
+                                    </section>
+                                </div>
+                            ) : null}
+
+                            {kind === "item" && activeTab === "secondary" ? (
+                                <div className="maker-stack">
+                                    {isEditingRegularItem ? (
+                                        <section className="maker-card">
+                                            <h3>Examine text</h3>
+                                            <label className="maker-field">
+                                                <span>Examine</span>
+                                                <input value={itemDraft.examine} maxLength={200} placeholder="Examine text for this item…" onChange={(e) => setItemDraft((c) => ({ ...c, examine: e.target.value }))} />
+                                            </label>
+                                        </section>
+                                    ) : null}
+                                    <section className="maker-card">
+                                        <h3>Value, alchemy & flags</h3>
+                                        <div className="maker-grid-4">
+                                            <label className="maker-field"><span>Value (gp)</span><input type="number" min={0} value={itemDraft.value} onChange={(e) => setItemDraft((c) => ({ ...c, value: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>High alch (gp)</span><input type="number" min={0} value={itemDraft.highAlch} onChange={(e) => setItemDraft((c) => ({ ...c, highAlch: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Low alch (gp)</span><input type="number" min={0} value={itemDraft.lowAlch} onChange={(e) => setItemDraft((c) => ({ ...c, lowAlch: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Weight (kg)</span><input type="number" step={0.1} value={itemDraft.weight} onChange={(e) => setItemDraft((c) => ({ ...c, weight: Number(e.target.value) }))} /></label>
+                                        </div>
+                                        <div className="maker-checks">
+                                            {([
+                                                ...(!isEditingRegularItem ? [["isMembers", "Members only"] as const] : []),
+                                                ["stackable", "Stackable"] as const,
+                                                ["tradeable", "Tradeable"] as const,
+                                                ["dropable", "Dropable"] as const,
+                                                ["sellable", "Sellable to shops"] as const,
+                                            ]).map(([key, label]) => (
+                                                <label key={key} className="maker-check">
+                                                    <input type="checkbox" checked={itemDraft[key]} onChange={(e) => setItemDraft((c) => ({ ...c, [key]: e.target.checked }))} />
+                                                    <span>{label}</span>
+                                                </label>
+                                            ))}
+                                        </div>
+                                    </section>
+
+                                    {!isEditingRegularItem ? (
+                                    <section className="maker-card">
+                                        <div className="maker-card-header">
+                                            <h3>Inventory model camera</h3>
+                                            <button type="button" className="cache-editor-secondary-button" onClick={() => setItemDraft((c) => ({ ...c, zoom2d: 2000, xan2d: 0, yan2d: 0, zan2d: 0, offsetX2d: 0, offsetY2d: 0 }))}>Reset camera</button>
+                                        </div>
+                                        <div className="maker-grid-3">
+                                            <label className="maker-field"><span>Zoom (zoom2d)</span><input type="number" min={1} max={20000} value={itemDraft.zoom2d} onChange={(e) => setItemDraft((c) => ({ ...c, zoom2d: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Tilt (xan2d)</span><input type="number" min={0} max={2047} value={itemDraft.xan2d} onChange={(e) => setItemDraft((c) => ({ ...c, xan2d: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Turn (yan2d)</span><input type="number" min={0} max={2047} value={itemDraft.yan2d} onChange={(e) => setItemDraft((c) => ({ ...c, yan2d: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Roll (zan2d)</span><input type="number" min={0} max={2047} value={itemDraft.zan2d} onChange={(e) => setItemDraft((c) => ({ ...c, zan2d: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Offset X</span><input type="number" min={-2000} max={2000} value={itemDraft.offsetX2d} onChange={(e) => setItemDraft((c) => ({ ...c, offsetX2d: Number(e.target.value) }))} /></label>
+                                            <label className="maker-field"><span>Offset Y</span><input type="number" min={-2000} max={2000} value={itemDraft.offsetY2d} onChange={(e) => setItemDraft((c) => ({ ...c, offsetY2d: Number(e.target.value) }))} /></label>
+                                        </div>
+                                    </section>
+                                    ) : null}
+
+                                    <section className="maker-card">
+                                        <h3>Copy gameplay from another base item</h3>
+                                        <p className="cache-editor-help">Type any cache item name or ID to copy its gameplay group (slot, bonuses, requirements, value, or inventory camera) while keeping your authored models.</p>
+                                        <div className="cache-editor-inline-control">
+                                            <select value={copyItemGroup} onChange={(e) => setCopyItemGroup(e.target.value as ItemCopyGroup)}>
+                                                {ITEM_COPY_GROUPS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+                                            </select>
+                                            <input type="search" placeholder="Type donor item name or ID (e.g. Bandos chestplate)…" value={copyQuery} onChange={(e) => setCopyQuery(e.target.value)} style={{ flex: 1 }} />
+                                            {itemDraft.baseId !== null ? (
+                                                <button type="button" className="cache-editor-secondary-button" onClick={() => void applyCopyDonor(itemDraft.baseId!)}>Restore from base</button>
+                                            ) : null}
+                                        </div>
+                                        {copyHits.length > 0 ? (
+                                            <div className="maker-base-hits">
+                                                {copyHits.map((hit) => (
+                                                    <button type="button" key={hit.id} className="cache-editor-base-result maker-item-search-row" onClick={() => void applyCopyDonor(hit.id)}>
+                                                        <ItemIcon client={client} clientReady={clientReady} itemId={hit.id} size={24} />
+                                                        <span className="cache-editor-result-id">#{hit.id}</span>
+                                                        <span className="cache-editor-result-name">{hit.name ?? "Unnamed"}</span>
+                                                        {renderCategoryPill(hit.category)}
+                                                        <span className="cache-editor-base-result-action">Copy group</span>
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        ) : null}
+                                    </section>
+                                </div>
+                            ) : null}
+
+                            {/* ============ SHARED MODEL RECOLORS TAB ============ */}
+                            {activeTab === "recolors" ? (
+                                <section className="cache-editor-recolor-panel">
+                                    <div className="cache-editor-recolor-heading">
+                                        <div>
+                                            <h3>Model recolors</h3>
+                                            <p>Original face colors are discovered automatically from every assigned model — including custom models loaded from <code>server/data/models/</code>. Changes update both live 3D viewports immediately.</p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            className="cache-editor-secondary-button"
+                                            onClick={() => setRecolors([...recolorPairs.map((p) => p.from), 0], [...recolorPairs.map((p) => p.to), 0])}
+                                        >
+                                            + Add color pair
+                                        </button>
+                                    </div>
+                                    {recolorPairs.length === 0 ? (
+                                        <div className="cache-editor-recolor-empty">
+                                            {allColorScanIds.length === 0 ? "Assign at least one model to list its face colors automatically, or add a pair manually." : "No face colors found yet."}
+                                        </div>
+                                    ) : null}
+                                    <div className="cache-editor-recolor-list">
+                                        {recolorPairs.map((pair, index) => (
+                                            <div className="cache-editor-recolor-row" key={index}>
+                                                <div className="cache-editor-recolor-color-field">
+                                                    <label htmlFor={`maker-recolor-from-${index}`}>Original {index + 1}</label>
+                                                    <div className="cache-editor-recolor-value-control">
+                                                        <span className="cache-editor-recolor-swatch" style={{ backgroundColor: packedHslToHex(pair.from) }} aria-hidden="true" />
+                                                        <input id={`maker-recolor-from-${index}`} type="number" min={0} max={65535} value={pair.from} readOnly={pair.isModelColor} onChange={(e) => updateRecolorPair(index, "from", Number(e.target.value))} />
+                                                    </div>
+                                                </div>
+                                                <span className="cache-editor-recolor-arrow" aria-hidden="true">→</span>
+                                                <div className="cache-editor-recolor-color-field">
+                                                    <label htmlFor={`maker-recolor-to-${index}`}>Replace {index + 1}</label>
+                                                    <div className="cache-editor-recolor-value-control">
+                                                        <input className="cache-editor-recolor-picker" type="color" value={packedHslToHex(pair.to)} onChange={(e) => updateRecolorPair(index, "to", hexToPackedHsl(e.target.value))} />
+                                                        <input id={`maker-recolor-to-${index}`} type="number" min={0} max={65535} value={pair.to} onChange={(e) => updateRecolorPair(index, "to", Number(e.target.value))} />
+                                                    </div>
+                                                </div>
+                                                {pair.isModelColor ? <span aria-hidden="true" /> : (
+                                                    <button
+                                                        type="button"
+                                                        className="cache-editor-recolor-remove"
+                                                        title="Remove pair"
+                                                        onClick={() => setRecolors(
+                                                            recolorPairs.map((p) => p.from).filter((_, i) => i !== index),
+                                                            recolorPairs.map((p) => p.to).filter((_, i) => i !== index),
+                                                        )}
+                                                    >
+                                                        ×
+                                                    </button>
+                                                )}
+                                            </div>
+                                        ))}
+                                    </div>
+                                </section>
+                            ) : null}
+                        </div>
+                    </section>
+                </div>
+
+                <footer className="cache-editor-draft-footer">
+                    <div className="cache-editor-draft-summary">
+                        <strong>
+                            {isEditingRegularItem
+                                ? (regularItemLoaded ? `Regular item #${activeId}` : "No regular item selected")
+                                : `Custom ${kind} #${activeId}`}
+                        </strong>
+                        <span>
+                            {isEditingRegularItem
+                                ? "Overwrites this item's entry in server/data/definitions/item-gameplay.json and applies stats & weapon effects live."
+                                : kind === "item"
+                                    ? (savedItemsDoc.items.some((entry) => entry.id === activeId)
+                                        ? "Overwrites this entry in server/data/definitions/custom-items.json (restart the server to apply in-game)."
+                                        : "Adds a new entry to server/data/definitions/custom-items.json (restart the server to apply in-game).")
+                                    : (savedNpcsDoc.npcs.some((entry) => entry.id === activeId)
+                                        ? "Overwrites this entry in server/data/definitions/custom-npcs.json (restart the server to apply in-game)."
+                                        : "Adds a new entry to server/data/definitions/custom-npcs.json (restart the server to apply in-game).")}
+                        </span>
+                    </div>
+                    <div className="cache-editor-draft-actions">
+                        {isEditingRegularItem ? (
+                            <button type="button" className="cache-editor-secondary-button" disabled={!regularItemLoaded} onClick={() => void loadRegularItem(itemDraft.id)}>Reload from disk</button>
+                        ) : (
+                            <button type="button" className="cache-editor-secondary-button" onClick={startNewBlank}>Reset / New</button>
+                        )}
+                        <button type="button" className="cache-editor-create-button" disabled={saving || (isEditingRegularItem && !regularItemLoaded)} onClick={() => void saveMaker()}>
+                            {saving ? "Saving…" : isEditingRegularItem ? "Save to item-gameplay.json" : `Save custom ${kind}`}
+                        </button>
+                    </div>
+                </footer>
+            </div>
+
+            {pickerTarget ? (
+                <AssetModelPicker
+                    title={pickerTarget.label}
+                    authoring={authoring}
+                    client={client}
+                    clientReady={clientReady}
+                    modelCache={modelCache}
+                    onPick={pickerTarget.apply}
+                    onClose={() => setPickerTarget(null)}
+                    onAssetUploaded={onSaved}
+                />
+            ) : null}
+        </div>
+    );
+}

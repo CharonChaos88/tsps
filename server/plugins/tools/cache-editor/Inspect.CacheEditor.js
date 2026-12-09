@@ -124,7 +124,8 @@ function describe(core, { kind, id, player = null, skipUnset = true }) {
     exists: true,
     name: nameOf(core, kind, id),
     label: entry.label,
-    custom: kind === "item" && id >= CUSTOM_ITEM_RANGE ? customItems(core).some((row) => row.id === id) : false,
+    custom: (kind === "item" && id >= CUSTOM_ITEM_RANGE && customItems(core).some((row) => row.id === id))
+      || core.CacheDefinitions.hasCustomDefinition?.(kind, id) === true,
   };
   if (!definition) {
     out.note = `No ${kind} decoder on this server yet; the id and its name resolve, its fields do not.`;
@@ -191,32 +192,162 @@ function describe(core, { kind, id, player = null, skipUnset = true }) {
   return out;
 }
 
+// Memoised display-name index per cache for fast substring search across real in-game names
+// (e.g. "Abyssal whip", "Dragon dagger") in addition to gameval developer names.
+let displayIndex;
+
+function displayNamesOf(core, kind) {
+  const cache = core.CacheDefinitions;
+  if (!["item", "npc", "loc"].includes(kind)) return null;
+  const countKey = { item: "items", npc: "npcs", loc: "objects" }[kind];
+  const total = cache.getBaseCounts?.()?.[countKey] ?? cache.getCounts()?.[countKey] ?? 0;
+  if (!displayIndex || displayIndex.cache !== cache) displayIndex = { cache, kinds: new Map() };
+  let rows = displayIndex.kinds.get(kind);
+  if (rows && rows.total === total) return rows.entries;
+  const entries = [];
+  for (let id = 0; id < total; id++) {
+    const def = definitionOf(core, kind, id);
+    const name = typeof def?.name === "string" ? def.name.trim() : "";
+    if (!name || name === "null") continue;
+    // Skip noted and placeholder item duplicates when searching by display name.
+    if (kind === "item" && (def.noteTemplate !== -1 || def.placeholderTemplate !== -1)) continue;
+    entries.push({ id, name, lower: name.toLowerCase() });
+  }
+  displayIndex.kinds.set(kind, { total, entries });
+  return entries;
+}
+
+const CONSUMABLE_ACTIONS = new Set(["eat", "drink", "bite", "sip", "consume", "guzzle", "heal"]);
+const GEAR_ACTIONS = new Set(["wear", "equip"]);
+
+/**
+ * Scans an item's cache definition and server ItemDefinition to classify it as
+ * `weapon`, `gear`, `ammo`, `consumable`, `noted`, or `item`, plus whether it has combat stats.
+ */
+function classifyItem(core, id) {
+  const cached = definitionOf(core, "item", id);
+  const itemDef = core.ItemDefinition?.forId?.(id);
+  const bonuses = Array.isArray(itemDef?.getBonuses?.()) ? itemDef.getBonuses()
+    : Array.isArray(itemDef?.bonuses) ? itemDef.bonuses
+      : (cached?.params ? (core.ItemDefinition?.bonusesFromParams?.(cached.params) ?? []) : []);
+  const hasStats = Array.isArray(bonuses) && bonuses.some((v) => Number(v) !== 0);
+
+  if (cached && cached.noteTemplate !== -1) {
+    return { category: "noted", hasStats };
+  }
+
+  const actions = Array.isArray(cached?.inventoryActions)
+    ? cached.inventoryActions.filter((entry) => typeof entry === "string").map((entry) => entry.trim().toLowerCase())
+    : [];
+  const wearPos = Number.isInteger(cached?.wearPos) ? cached.wearPos : -1;
+  const eqSlot = typeof itemDef?.getEquipmentType?.()?.getSlot === "function"
+    ? itemDef.getEquipmentType().getSlot()
+    : -1;
+  const slot = wearPos >= 0 ? wearPos : eqSlot;
+  const hasWeaponIface = Boolean(itemDef?.getWeaponInterface?.() ?? itemDef?.weaponInterface);
+
+  if (slot === 3 || hasWeaponIface) {
+    return { category: "weapon", hasStats };
+  }
+  if (slot === 13) {
+    return { category: "ammo", hasStats };
+  }
+  if (slot >= 0 || actions.some((action) => GEAR_ACTIONS.has(action))) {
+    return { category: "gear", hasStats };
+  }
+  if (actions.includes("wield")) {
+    return { category: "weapon", hasStats };
+  }
+  if (actions.some((action) => CONSUMABLE_ACTIONS.has(action))) {
+    return { category: "consumable", hasStats };
+  }
+  return { category: "item", hasStats };
+}
+
 /** Name or id search within one kind, or across every named kind when `kind` is omitted. */
-function search(core, { kind = null, text = "", limit = 20 }) {
+function search(core, { kind = null, text = "", limit = 20, baseOnly = false }) {
   const needle = String(text ?? "").trim();
   if (!needle) throw new Error("Give some text to search for, or an id");
   const numeric = /^\d+$/.test(needle) ? Number(needle) : null;
   const lower = needle.toLowerCase();
+  const spaced = lower.replace(/_/g, " ");
   const kinds = kind ? [kindOf(kind) && kind] : Object.keys(KINDS).filter((entry) => KINDS[entry].gameval);
+  const baseCounts = core.CacheDefinitions.getBaseCounts?.() ?? core.CacheDefinitions.getCounts();
+  const baseLimitFor = (entry) => (entry === "item" ? baseCounts.items : entry === "npc" ? baseCounts.npcs : entry === "loc" ? baseCounts.objects : Infinity);
   const hits = [];
   for (const entry of kinds) {
+    const maxId = baseOnly ? baseLimitFor(entry) : Infinity;
+    const seenIds = new Set();
+    if (numeric !== null && numeric < maxId && ["item", "npc", "loc"].includes(entry) && hits.length < limit) {
+      if (core.CacheDefinitions.hasDefinition?.(entry, numeric) === true) {
+        const display = nameOf(core, entry, numeric);
+        seenIds.add(numeric);
+        hits.push({
+          kind: entry,
+          id: numeric,
+          name: display,
+          ...(core.CacheDefinitions.hasCustomDefinition?.(entry, numeric) ? { custom: true } : {}),
+        });
+      }
+    }
+    // Display-name matches first for items/NPCs/locs when searching with spaces or real names,
+    // while keeping exact gameval developer-name matches (like ent_totems_site_1_base) intact.
     const names = namesOf(core, entry) ?? new Map();
     for (const [id, name] of names) {
       if (hits.length >= limit) break;
-      if (numeric !== null ? id === numeric : String(name).toLowerCase().includes(lower)) {
-        hits.push({ kind: entry, id, name });
+      if (id >= maxId || seenIds.has(id)) continue;
+      const raw = String(name).toLowerCase();
+      if (numeric !== null ? id === numeric : (raw.includes(lower) || raw.replace(/_/g, " ").includes(spaced))) {
+        const def = ["item", "npc", "loc"].includes(entry) ? definitionOf(core, entry, id) : null;
+        if (numeric === null && entry === "item" && def && (def.noteTemplate !== -1 || def.placeholderTemplate !== -1)) continue;
+        seenIds.add(id);
+        const display = def?.name || name;
+        hits.push({ kind: entry, id, name: display && display !== "null" ? display : name });
       }
     }
-    if (entry === "item" && hits.length < limit) {
+    if (numeric === null && ["item", "npc", "loc"].includes(entry) && hits.length < limit) {
+      const displayRows = displayNamesOf(core, entry) ?? [];
+      for (const row of displayRows) {
+        if (hits.length >= limit) break;
+        if (row.id >= maxId || seenIds.has(row.id)) continue;
+        if (row.lower.includes(spaced)) {
+          seenIds.add(row.id);
+          hits.push({ kind: entry, id: row.id, name: row.name });
+        }
+      }
+    }
+    if (!baseOnly && entry === "item" && hits.length < limit) {
       for (const row of customItems(core)) {
+        if (hits.length >= limit) break;
+        if (seenIds.has(row.id)) continue;
         const name = row.objType?.name ?? "";
-        if (numeric !== null ? row.id === numeric : name.toLowerCase().includes(lower)) {
+        if (numeric !== null ? row.id === numeric : name.toLowerCase().includes(spaced)) {
+          seenIds.add(row.id);
           hits.push({ kind: "item", id: row.id, name, custom: true });
         }
       }
     }
+    if (!baseOnly && ["loc", "npc", "item"].includes(entry) && hits.length < limit) {
+      for (const row of core.CacheDefinitions.getCustomDefinitions?.() ?? []) {
+        if (hits.length >= limit) break;
+        if (row.kind !== entry || seenIds.has(row.id)) continue;
+        const name = nameOf(core, entry, row.id) ?? String(row.fields?.name ?? "");
+        if (numeric !== null ? row.id === numeric : name.toLowerCase().includes(spaced)) {
+          seenIds.add(row.id);
+          hits.push({ kind: entry, id: row.id, name: name || null, custom: true });
+        }
+      }
+    }
   }
-  return hits.slice(0, limit);
+  const finalHits = hits.slice(0, limit);
+  for (const hit of finalHits) {
+    if (hit.kind === "item") {
+      const scan = classifyItem(core, hit.id);
+      hit.category = scan.category;
+      hit.hasStats = scan.hasStats;
+    }
+  }
+  return finalHits;
 }
 
 // Reverse index, built once per loaded cache: target kind -> id -> who points at it.
@@ -307,4 +438,4 @@ function fields(kind, { referencesOnly = true } = {}) {
   }));
 }
 
-module.exports = { describe, search, usedBy, kinds, nameOf, resolveId, definitionOf, fields, setAssetNames, assetNameOf };
+module.exports = { describe, search, usedBy, kinds, nameOf, resolveId, definitionOf, fields, setAssetNames, assetNameOf, classifyItem };

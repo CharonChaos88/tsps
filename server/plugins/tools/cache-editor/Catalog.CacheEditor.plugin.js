@@ -6,6 +6,7 @@ const path = require("node:path");
 const inspect = require("./Inspect.CacheEditor");
 const Document = require("./Document.CacheEditor.cjs");
 const Assets = require("./Assets.CacheEditor.cjs");
+const CustomFiles = require("./CustomFiles.CacheEditor.cjs");
 
 function need(query, name) {
   const value = query.get(name);
@@ -30,32 +31,171 @@ function editorTools(api) {
   return { tools: event.tools };
 }
 
+function worldAdminShortcuts(event) {
+  if (process.env.BROWSER_HOST === "1") return;
+  event.tools.push(
+    { id: "npc-maker", label: "NPC Maker", params: { mode: "npc-maker" } },
+    { id: "item-maker", label: "Item Maker", params: { mode: "item-maker" } },
+  );
+}
+
+function weaponInterfaceName(core, iface) {
+  if (!iface || !core.WeaponInterfaces) return "";
+  for (const [key, value] of Object.entries(core.WeaponInterfaces)) {
+    if (value === iface) return key;
+  }
+  return "";
+}
+
+function equipmentTypeName(core, eqType) {
+  if (!eqType || !core.EquipmentType) return "NONE";
+  for (const [key, value] of Object.entries(core.EquipmentType)) {
+    if (value === eqType) return key;
+  }
+  const slot = typeof eqType.getSlot === "function" ? eqType.getSlot() : -1;
+  for (const [key, value] of Object.entries(core.EquipmentType)) {
+    if (typeof value?.getSlot === "function" && value.getSlot() === slot) return key;
+  }
+  return "NONE";
+}
+
+function describeGameplay(core, kind, id) {
+  if (kind === "item") {
+    if (core.CacheDefinitions.hasDefinition?.("item", id) === false) throw new Error(`No item ${id} in this cache`);
+    const def = core.ItemDefinition?.forId?.(id);
+    const cached = core.CacheDefinitions.getItem(id);
+    const special = core.CombatSpecial?.getForWeaponId?.(id);
+    const weaponInterfaces = Object.keys(core.WeaponInterfaces ?? {}).filter((key) => typeof core.WeaponInterfaces[key] === "object" && core.WeaponInterfaces[key] !== null).sort();
+    const rawReqs = Array.isArray(def?.getRequirements?.()) ? def.getRequirements() : Array.isArray(def?.requirements) ? def.requirements : [];
+    const rawBonuses = Array.isArray(def?.getBonuses?.()) ? def.getBonuses() : Array.isArray(def?.bonuses) ? def.bonuses : [];
+    return {
+      kind: "item",
+      id,
+      name: def?.getName?.() || cached?.name || "",
+      examine: def?.getExamine?.() || cached?.examine || "",
+      equipmentType: equipmentTypeName(core, def?.getEquipmentType?.() ?? def?.equipmentType),
+      weaponInterface: weaponInterfaceName(core, def?.getWeaponInterface?.() ?? def?.weaponInterface),
+      weaponInterfaces,
+      doubleHanded: Boolean(def?.isDoubleHanded?.() ?? def?.doubleHanded),
+      stackable: Boolean(def?.isStackable?.() ?? def?.stackable),
+      tradeable: Boolean(def?.isTradeable?.() ?? def?.tradeable),
+      dropable: Boolean(def?.isDropable?.() ?? def?.dropable ?? true),
+      sellable: Boolean(def?.isSellable?.() ?? def?.sellable),
+      value: Number(def?.getValue?.() ?? cached?.price ?? 0) || 0,
+      highAlch: Number(def?.getHighAlchValue?.() ?? def?.highAlch ?? 0) || 0,
+      lowAlch: Number(def?.getLowAlchValue?.() ?? def?.lowAlch ?? 0) || 0,
+      weight: Number(def?.getWeight?.() ?? cached?.weight ?? 0) || 0,
+      attackSpeed: Number(def?.getAttackSpeed?.() ?? def?.attackSpeed ?? -1),
+      attackRange: Number(def?.getAttackRange?.() ?? def?.attackRange ?? -1),
+      bonuses: Array.from({ length: 14 }, (_, index) => Number(rawBonuses[index] ?? 0) || 0),
+      requirements: Array.from({ length: 24 }, (_, index) => Number(rawReqs[index] ?? 0) || 0),
+      specialAttack: special ? { from: id, energy: Number(special.getDrainAmount?.() ?? special.drainAmount ?? 50) || 50 } : null,
+    };
+  }
+  if (kind === "npc") {
+    if (core.CacheDefinitions.hasDefinition?.("npc", id) === false) throw new Error(`No npc ${id} in this cache`);
+    const def = core.NpcDefinition?.forId?.(id);
+    const cached = core.CacheDefinitions.getNpc(id);
+    const rawType = def?.getAttackType?.() ?? def?.attackType;
+    const attackType = rawType === core.CombatType?.RANGED || String(rawType).toUpperCase() === "RANGED" ? "RANGED"
+      : rawType === core.CombatType?.MAGIC || String(rawType).toUpperCase() === "MAGIC" ? "MAGIC" : "MELEE";
+    return {
+      kind: "npc",
+      id,
+      name: def?.getName?.() || cached?.name || "",
+      examine: def?.getExamine?.() || cached?.desc || "",
+      combatLevel: Number(def?.getCombatLevel?.() ?? cached?.combatLevel ?? 0) || 0,
+      hitpoints: Number(def?.getHitpoints?.() ?? cached?.hitpoints ?? 10) || 10,
+      maxHit: Number(def?.getMaxHit?.() ?? def?.maxHit ?? 1) || 0,
+      attackSpeed: Number(def?.getAttackSpeed?.() ?? cached?.attackSpeed ?? 4) || 4,
+      attackType,
+      aggressive: Boolean(def?.isAggressive?.() ?? def?.aggressive),
+      attackable: Boolean(def?.isAttackable?.() ?? cached?.actions?.includes?.("Attack")),
+      poisonous: Boolean(def?.isPoisonous?.() ?? def?.poisonous),
+      venomous: Boolean(def?.isVenomous?.() ?? def?.venomous),
+      immunePoison: Boolean(def?.isImmuneToPoison?.() ?? def?.immunePoison),
+      immuneVenom: Boolean(def?.isImmuneToVenom?.() ?? def?.immuneVenom),
+      size: Number(def?.getSize?.() ?? cached?.size ?? 1) || 1,
+      respawn: Number(def?.getRespawn?.() ?? def?.respawn ?? 25) || 0,
+      walkRadius: Number(def?.getWalkRadius?.() ?? def?.walkRadius ?? 0) || 0,
+      huntRange: Number(def?.getHuntRange?.() ?? def?.huntRange ?? 3) || 0,
+      attackAnim: Number(def?.getAttackAnim?.() ?? def?.attackAnim ?? -1),
+      blockAnim: Number(def?.getDefenceAnim?.() ?? def?.blockAnim ?? -1),
+      deathAnim: Number(def?.getDeathAnim?.() ?? def?.deathAnim ?? -1),
+    };
+  }
+  throw new Error(`Gameplay metadata is only available for item and npc, not "${kind}"`);
+}
+
+function listSpecialWeapons(core, queryText = "") {
+  const specials = core.CombatSpecial?.all?.() ?? [];
+  const byId = new Map();
+  for (const special of specials) {
+    const specialId = String(special?.getId?.() ?? "");
+    const ids = Array.isArray(special?.getIdentifiers?.()) ? special.getIdentifiers() : [];
+    for (const rawId of ids) {
+      const id = Number(rawId);
+      if (!Number.isInteger(id) || id < 0 || byId.has(id)) continue;
+      if (core.CacheDefinitions?.hasDefinition?.("item", id) === false) continue;
+      const cached = core.CacheDefinitions?.getItem?.(id);
+      if (cached && (cached.noteTemplate !== -1 || cached.placeholderTemplate !== -1)) continue;
+      const name = String(cached?.name || core.ItemDefinition?.forId?.(id)?.getName?.() || "").trim();
+      if (!name || name === "null") continue;
+      const energy = Number(special?.getDrainAmountForWeaponId?.(id) ?? special?.getDrainAmount?.() ?? 50) || 50;
+      byId.set(id, { id, name, specialId, energy });
+    }
+  }
+  const needle = String(queryText ?? "").trim().toLowerCase();
+  const numeric = /^\d+$/.test(needle) ? Number(needle) : null;
+  const rows = [...byId.values()].filter((row) => {
+    if (!needle) return true;
+    if (numeric !== null) return row.id === numeric || String(row.id).includes(needle);
+    return row.name.toLowerCase().includes(needle)
+      || row.specialId.toLowerCase().replace(/_/g, " ").includes(needle);
+  });
+  rows.sort((left, right) => left.name.localeCompare(right.name) || left.id - right.id);
+  return { weapons: rows };
+}
+
 function register(api) {
   const { core } = api;
   api.registerContentEndpoint("cache-editor-tools", editorTools.bind(null, api));
+  api.onCustomEvent?.("WorldAdmin:tools", worldAdminShortcuts);
   // Apply the overlay document once at startup, so an authored row is live on the next boot without
   // an encoder or a cache repack. Load failures are reported, never silently ignored.
   const root = path.resolve(__dirname, "../../..");
   let applied = 0;
+  let customNpcCount = 0;
   try {
     // NPC/object spawn loaders run before startup hooks, so definitions must exist at registration.
     applied = Document.apply(core, root);
   } catch (error) {
       console.error("[cache-editor] overlay document not applied:", error.message);
   }
+  try {
+    customNpcCount = CustomFiles.applyNpcs(core, root);
+  } catch (error) {
+    console.error("[custom-npcs] custom-npcs.json not applied:", error.message);
+  }
   api.onServerStartup(() => {
     try {
-      const models = Assets.customModels(root);
+      const models = [...Assets.customModels(root), ...CustomFiles.customNpcModels(root)];
       for (const model of models) {
         if (core.encodeContentData("server", [{ key: "customModels", rows: [model] }]).length > 65535) throw new Error(`Model ${model.id} exceeds the transport budget`);
       }
       if (models.length) {
         const oldModels = core.CacheDefinitions.getCustomModels();
         if (models.some(model => oldModels.some(old => old.id === model.id && old.data !== model.data))) throw new Error("Custom model IDs collide with custom items");
-        core.CacheDefinitions.setCustomModels([...oldModels, ...models]);
+        const merged = new Map();
+        for (const row of oldModels) merged.set(row.id, row);
+        for (const row of models) merged.set(row.id, row);
+        core.CacheDefinitions.setCustomModels([...merged.values()]);
       }
+      const gameplayApplied = Document.applyGameplay(core, root) + CustomFiles.applyNpcGameplay(core, root);
       inspect.setAssetNames(Assets.assetNames(root));
-      if (applied || models.length) console.log(`[cache-editor] applied ${applied} overlay definition(s), ${models.length} model asset(s)`);
+      if (applied || customNpcCount || models.length || gameplayApplied) {
+        console.log(`[cache-editor] applied ${applied} overlay definition(s), ${customNpcCount} custom NPC(s), ${models.length} model asset(s), ${gameplayApplied} gameplay profile(s)`);
+      }
     } catch (error) {
       console.error("[cache-editor] overlay document not applied:", error.message);
     }
@@ -70,9 +210,20 @@ function register(api) {
     }
   });
   api.registerContentEndpoint("cache-kinds", () => ({ kinds: inspect.kinds(core) }));
-  // Every custom model (custom items' and the model assets), as players get them at login: the editor
-  // page never logs in, and its previews draw them (a graphic's model is a model asset).
-  api.registerContentEndpoint("cache-custom-models", () => ({ rows: core.CacheDefinitions.getCustomModels() }));
+  // Every custom model (custom items' and the model assets, including newly uploaded ones before
+  // restart), as players get them at login: the editor page never logs in, and its previews draw them.
+  api.registerContentEndpoint("cache-custom-models", () => {
+    const merged = new Map();
+    for (const row of core.CacheDefinitions.getCustomModels()) merged.set(row.id, row);
+    for (const row of Assets.customModels(root)) merged.set(row.id, row);
+    try {
+      for (const row of CustomFiles.customNpcModels(root)) merged.set(row.id, row);
+    } catch { /* ignore unreadable custom-npcs model during live read */ }
+    return { rows: [...merged.values()] };
+  });
+  api.registerContentEndpoint("custom-npcs", () => CustomFiles.readNpcs(root));
+  api.registerContentEndpoint("cache-gameplay", (query) => describeGameplay(core, need(query, "kind"), number(query, "id")));
+  api.registerContentEndpoint("cache-special-weapons", (query) => listSpecialWeapons(core, query.get("q") ?? ""));
   api.registerContentEndpoint("cache-inspect", (query) => inspect.describe(core, {
     kind: need(query, "kind"),
     id: number(query, "id"),
@@ -83,6 +234,7 @@ function register(api) {
       kind: query.get("kind") || null,
       text: need(query, "text"),
       limit: limitOf(query),
+      baseOnly: query.get("baseOnly") === "1",
     }),
   }));
   // The field table a form is generated from: every reference field, with the kind it points at, so
@@ -133,4 +285,9 @@ function register(api) {
   }));
 }
 
-module.exports = { name: "CacheEditorCatalog", description: "Serves read-only cache data to the cache editor page and applies its saved overlay rows at startup so authored changes are live on the next boot.", register };
+module.exports = {
+  name: "CacheEditorCatalog",
+  description: "Serves read-only cache data to the cache editor page and applies its saved overlay rows at startup so authored changes are live on the next boot.",
+  _test: { describeGameplay, listSpecialWeapons, worldAdminShortcuts },
+  register,
+};

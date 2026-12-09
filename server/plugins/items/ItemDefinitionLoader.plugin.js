@@ -346,6 +346,7 @@ function buildItemDefinitions(policy) {
   let loaded = 0;
   let unresolvedWeaponInterfaces = 0;
   let mismatched = 0;
+  const editedGameplayRows = [];
   for (const rawDef of defs) {
     if (!rawDef || typeof rawDef !== "object") {
       continue;
@@ -360,6 +361,7 @@ function buildItemDefinitions(policy) {
       mismatched++;
       continue;
     }
+    if (rawDef.edited === true) editedGameplayRows.push(rawDef);
     // The equipment slot is the cache wearPos (ItemDefinition), never the export's equipmentType:
     // it marks ~800 unwearable items FULL_HELMET (packs, Eel sushi, Cog) and gives others the
     // wrong slot (Torag's hammers as a helmet, Verac's brassard as a weapon).
@@ -465,6 +467,11 @@ function buildItemDefinitions(policy) {
     }
   }
 
+  const prices = loadItemPrices();
+  const guidePrices = loadItemGuidePrices();
+  const alch = loadItemAlch();
+  applyEditedGameplayRows(editedGameplayRows);
+
   return {
     filePath,
     loaded,
@@ -472,11 +479,59 @@ function buildItemDefinitions(policy) {
     unresolvedWeaponInterfaces,
     mismatched,
     playerTradeability,
-    prices: loadItemPrices(),
-    guidePrices: loadItemGuidePrices(),
-    alch: loadItemAlch(),
+    prices,
+    guidePrices,
+    alch,
     overrides: loadItemOverrides(),
   };
+}
+
+/**
+ * Applies user-edited regular item rows (`edited: true`) from `item-gameplay.json` on top of
+ * cache defaults and `item-alch.json` so edits made in Item Maker take full effect in-game.
+ */
+function applyEditedGameplayRows(rows) {
+  const ItemDefinition = getItemDefinition();
+  let applied = 0;
+  for (const row of rows ?? []) {
+    if (!row || !Number.isInteger(row.id) || row.id < 0) continue;
+    const def = ItemDefinition.forId(row.id);
+    if (!def || def === ItemDefinition.DEFAULT) continue;
+    if (typeof row.examine === "string") def.examine = row.examine;
+    if (typeof row.equipmentType === "string" && getEquipmentType()[row.equipmentType]) {
+      def.equipmentType = hydrateEquipmentType(row.equipmentType);
+    }
+    if (row.weaponInterface !== undefined) {
+      def.weaponInterface = row.weaponInterface ? hydrateWeaponInterface(row.weaponInterface) : null;
+    }
+    for (const key of ["doubleHanded", "stackable", "dropable", "sellable"]) {
+      if (typeof row[key] === "boolean") def[key] = row[key];
+    }
+    if (typeof row.tradeable === "boolean") {
+      def.tradeable = row.tradeable;
+      def.untradeable = !row.tradeable;
+      def.playerTradeable = row.tradeable;
+    }
+    for (const key of ["value", "highAlch", "lowAlch", "weight", "attackSpeed", "attackRange"]) {
+      if (Number.isFinite(row[key])) def[key] = row[key];
+    }
+    if (Array.isArray(row.bonuses) && row.bonuses.length === 14 && row.bonuses.every(Number.isFinite)) {
+      def.bonuses = [...row.bonuses];
+    }
+    if (Array.isArray(row.requirements) && row.requirements.length >= 23 && row.requirements.every(Number.isFinite)) {
+      def.requirements = [...row.requirements];
+    }
+    if (row.specialAttack && typeof row.specialAttack === "object") {
+      try {
+        validateSpecialAttack(row);
+        getCombatSpecial().setItemSpecial(row.id, { from: row.specialAttack.from, drainAmount: row.specialAttack.energy });
+      } catch (error) {
+        console.warn(`[item-gameplay] skipped invalid specialAttack on item ${row.id}: ${error.message}`);
+      }
+    }
+    applied += 1;
+  }
+  return applied;
 }
 
 function customItemsResource() { return CacheDefinitions.getCustomItems(); }
@@ -521,7 +576,7 @@ function sendCustomItems({ player }) {
 module.exports = {
   name: "ItemDefinitionLoader",
   description: "Loads custom item definitions and models from the custom-items and custom-models content files and sends the custom items to players at login.",
-  _test: { loadItemPrices, loadItemGuidePrices, loadItemAlch, applyItemOverrides, validateSpecialAttack, itemAlchemyResource },
+  _test: { loadItemPrices, loadItemGuidePrices, loadItemAlch, applyItemOverrides, applyEditedGameplayRows, validateSpecialAttack, itemAlchemyResource },
   register(api) {
     const startedAt = Date.now();
     const result = loadItemDefinitions();

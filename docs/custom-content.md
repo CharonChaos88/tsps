@@ -97,6 +97,27 @@ weapon for the bar to show. A borrowed special whose own code checks which weapo
 else is worn (the Eclipse atlatl's needs the Eclipse moon set), keeps those checks. The server logs a
 warning at startup for a weapon whose bar has no special behind it.
 
+### Weapon effects
+
+A custom weapon in `server/data/definitions/custom-items.json` can also carry a server-side
+`effects` array (up to 16 composable entries), executed by
+`server/plugins/combat/WeaponEffects.plugin.js` and editable from the **Weapon Effects** tab of the
+Cache Editor's Item Maker. Effects stay server-side so they do not consume client packet budget, and
+saving in Item Maker hot-reloads effects for existing items immediately.
+
+Supported effect `type`s:
+
+- `poison`: `{ type: "poison", tier: "p" | "p+" | "p++" | "custom", chance, startDamage? }`
+- `venom`: `{ type: "venom", chance, startDamage }`
+- `burn`: `{ type: "burn", chance, damage, severity: "normal" | "incendiary" }`
+- `freeze`: `{ type: "freeze", chance, ticks }`
+- `damage_boost`: `{ type: "damage_boost", style: "all" | "melee" | "ranged" | "magic", target, damagePercent, accuracyPercent }`
+- `stat_boost`: `{ type: "stat_boost", trigger: "passive" | "on_hit", skill, amount, percent, chance? }`
+- `lifesteal`: `{ type: "lifesteal", chance, percent, minHeal, overheal? }`
+- `prayer_restore`: `{ type: "prayer_restore", chance, percent, flat }`
+- `stat_drain`: `{ type: "stat_drain", chance, skill, flat, percent }`
+- `bonus_damage`: `{ type: "bonus_damage", chance, minDamage, maxDamage, graphicId?, message? }`
+
 ## Adding pets from a plugin
 
 A plugin can add pets of its own to the Pets plugin (the Plugin Hub's Custom Pets does). As the

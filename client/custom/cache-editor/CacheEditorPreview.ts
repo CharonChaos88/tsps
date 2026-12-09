@@ -4,6 +4,7 @@ import { NpcModelLoader } from "../../rs/config/npctype/NpcModelLoader";
 import { ObjModelLoader } from "../../rs/config/objtype/ObjModelLoader";
 import { LocModelType } from "../../rs/config/loctype/LocModelType";
 import { Model } from "../../rs/model/Model";
+import { ModelData } from "../../rs/model/ModelData";
 import type { ModelLoader } from "../../rs/model/ModelLoader";
 import { Model2DRenderer } from "../../ui/model/Model2DRenderer";
 import type { CacheDefinition } from "./CacheEditorModel";
@@ -30,7 +31,27 @@ export type PreviewSpec = {
     offsetY2d?: number;
     ambient?: number;
     contrast?: number;
+    /** When true, build directly from modelIds + live overrides (drafts, makers, unloaded custom models). */
+    direct?: boolean;
+    recolorFrom?: number[];
+    recolorTo?: number[];
+    retextureFrom?: number[];
+    retextureTo?: number[];
+    resizeX?: number;
+    resizeY?: number;
+    resizeZ?: number;
+    widthScale?: number;
+    heightScale?: number;
 };
+
+/** Raw encoded .dat bytes keyed by model ID (positive asset ID or negative virtual preview ID). */
+export type ExtraModelBytes = ReadonlyMap<number, Int8Array>;
+
+function resolveModelData(modelLoader: ModelLoader | undefined, id: number, extraModels?: ExtraModelBytes): ModelData | undefined {
+    const raw = extraModels?.get(id);
+    if (raw) return ModelData.decode(raw);
+    return modelLoader?.getModel(id);
+}
 
 const numbers = (value: unknown): number[] =>
     (Array.isArray(value) ? value : [value]).filter((entry): entry is number => Number.isInteger(entry) && (entry as number) >= 0);
@@ -56,16 +77,16 @@ export function previewModels(definition: CacheDefinition, kind = definition.kin
 
 export type ModelColorScan = { colors: number[]; unavailableModelIds: number[]; waiting: boolean };
 
-/** Distinct original face colors from the cache models referenced by a definition. */
-export function scanModelColors(modelLoader: ModelLoader | undefined, modelIds: readonly number[]): ModelColorScan {
+/** Distinct original face colors from cache or unloaded custom models referenced by a definition. */
+export function scanModelColors(modelLoader: ModelLoader | undefined, modelIds: readonly number[], extraModels?: ExtraModelBytes): ModelColorScan {
     const colors = new Set<number>();
     const unavailableModelIds: number[] = [];
-    if (!modelLoader) return { colors: [], unavailableModelIds: [...new Set(modelIds)], waiting: false };
+    if (!modelLoader && (!extraModels || extraModels.size === 0)) return { colors: [], unavailableModelIds: [...new Set(modelIds)], waiting: false };
 
-    const missesBefore = modelLoader.missCount ?? 0;
+    const missesBefore = modelLoader?.missCount ?? 0;
     for (const id of new Set(modelIds)) {
         try {
-            const model = modelLoader.getModel(id);
+            const model = resolveModelData(modelLoader, id, extraModels);
             if (!model) {
                 unavailableModelIds.push(id);
                 continue;
@@ -75,7 +96,7 @@ export function scanModelColors(modelLoader: ModelLoader | undefined, modelIds: 
             unavailableModelIds.push(id);
         }
     }
-    const missesAfter = modelLoader.missCount ?? 0;
+    const missesAfter = modelLoader?.missCount ?? 0;
     return {
         colors: [...colors].sort((left, right) => left - right),
         unavailableModelIds,
@@ -148,6 +169,8 @@ export type PreviewRequest = {
     kind: string;
     id: number;
     spec: PreviewSpec | null;
+    /** Raw .dat bytes for custom models not yet loaded in the cache (library or freshly uploaded). */
+    extraModels?: ExtraModelBytes;
     /** For locs: which placement shape to draw, and which quarter-turn. */
     shape?: LocModelType;
     rotation?: number;
@@ -218,11 +241,11 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
         client.skeletalSeqLoader,
     );
 
-    function merge(modelIds: readonly number[]): Model | null {
+    function merge(modelIds: readonly number[], extraModels?: ExtraModelBytes): Model | null {
         const parts: Model[] = [];
         for (const id of modelIds) {
             try {
-                const model = client.modelLoader.getModel(id);
+                const model = resolveModelData(client.modelLoader, id, extraModels);
                 if (model) parts.push(model as unknown as Model);
             } catch {
                 // A missing model is the caller's answer, not a crash.
@@ -235,6 +258,58 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
         } catch {
             return parts[0];
         }
+    }
+
+    function buildDirect(kind: string, spec: PreviewSpec, extraModels?: ExtraModelBytes): { model: Model | null; error?: string } {
+        const parts: ModelData[] = [];
+        const missesBefore = client.modelLoader?.missCount ?? 0;
+        let missingId: number | null = null;
+        for (const id of spec.modelIds) {
+            try {
+                const part = resolveModelData(client.modelLoader, id, extraModels);
+                if (part) parts.push(part);
+                else if (missingId === null) missingId = id;
+            } catch {
+                if (missingId === null) missingId = id;
+            }
+        }
+        if (!parts.length) {
+            if ((client.modelLoader?.missCount ?? 0) > missesBefore) return { model: null, error: "Loading model data…" };
+            return { model: null, error: missingId !== null ? `Model ${missingId} is not available in the cache or custom assets` : "No models selected to preview" };
+        }
+        const merged = parts.length === 1 ? parts[0] : ModelData.merge(parts, parts.length);
+        const rx = spec.resizeX ?? 128;
+        const ry = spec.resizeY ?? 128;
+        const rz = spec.resizeZ ?? 128;
+        if ((rx !== 128 || ry !== 128 || rz !== 128) && typeof merged.resize === "function") {
+            merged.resize(rx, ry, rz);
+        }
+        if (spec.recolorFrom && spec.recolorTo && typeof merged.recolor === "function") {
+            const count = Math.min(spec.recolorFrom.length, spec.recolorTo.length);
+            for (let i = 0; i < count; i++) merged.recolor(spec.recolorFrom[i], spec.recolorTo[i]);
+        }
+        if (spec.retextureFrom && spec.retextureTo && typeof merged.retexture === "function") {
+            const count = Math.min(spec.retextureFrom.length, spec.retextureTo.length);
+            for (let i = 0; i < count; i++) merged.retexture(spec.retextureFrom[i], spec.retextureTo[i]);
+        }
+        let lit: Model;
+        if (typeof merged.light === "function") {
+            if (kind === "npc") {
+                lit = merged.light(client.textureLoader, (spec.ambient ?? 0) + 64, (spec.contrast ?? 0) * 5 + 850, -30, -50, -30);
+            } else {
+                lit = merged.light(client.textureLoader, (spec.ambient ?? 0) + 64, (spec.contrast ?? 0) + 768, -50, -10, -50);
+            }
+        } else {
+            lit = merged as unknown as Model;
+        }
+        const widthScale = spec.widthScale ?? 128;
+        const heightScale = spec.heightScale ?? 128;
+        if (kind === "npc" && (widthScale !== 128 || heightScale !== 128) && typeof lit.scale === "function") {
+            const scaled = Model.copyAnimated(lit, true, true);
+            scaled.scale(widthScale, heightScale, widthScale);
+            lit = scaled;
+        }
+        return { model: lit };
     }
 
     const locModels = new LocModelLoader(
@@ -259,7 +334,7 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
             const types: LocModelType[] = type?.types?.length ? [...type.types] : [LocModelType.NORMAL];
             return types.map((entry) => ({ type: entry, label: shapeLabel(entry) }));
         },
-        draw(canvas, { kind, id, spec, shape = LocModelType.NORMAL, rotation = 0, yaw = 0, pitch = 0, zoom = 1 }, size = 320) {
+        draw(canvas, { kind, id, spec, extraModels, shape = LocModelType.NORMAL, rotation = 0, yaw = 0, pitch = 0, zoom = 1 }, size = 320) {
             if (!client.objTypeLoader || !client.modelLoader) return "Waiting for the cache to load…";
             const context = canvas.getContext("2d");
             if (!context) return "This browser cannot draw a 2D canvas";
@@ -272,13 +347,17 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
             const orbitYaw = Math.round(yaw * turn) & 2047;
             const orbitPitch = Math.round(pitch * turn) & 2047;
             const renderSize = Math.min(1024, size * 2);
-            const framingKey = JSON.stringify({ kind, id, spec: { ...spec, sequenceFrame: undefined }, shape, rotation, yaw, pitch, size });
+            const framingKey = JSON.stringify({ kind, id, spec: { ...spec, sequenceFrame: undefined }, extra: extraModels ? [...extraModels.keys()] : undefined, shape, rotation, yaw, pitch, size });
             // Each kind has its own builder in the client, and each differs: a loc's geometry depends
             // on the shape it is placed as, an npc's on its stance animations and transforms, an item's
             // on its model plus recolours, and a graphic's on its model plus a sequence frame.
             let model: Model | null = null;
             let animatedByBuilder = false;
-            if (kind === "npc") {
+            if (spec.direct) {
+                const built = buildDirect(kind, spec, extraModels);
+                if (!built.model) return built.error ?? "No model available to draw";
+                model = built.model;
+            } else if (kind === "npc") {
                 try {
                     const npcType = client.npcTypeLoader?.load?.(id);
                     if (npcType) {
@@ -297,7 +376,7 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
                 // A graphic is one model plus a sequence; the renderer applies the frame below. The model
                 // loader gives model data, which only animates once lit, so light it as the game lights
                 // a graphic (its ambient + 64, contrast + 850).
-                const data = merge(spec.modelIds) as unknown as { light?: (...args: unknown[]) => Model } | null;
+                const data = merge(spec.modelIds, extraModels) as unknown as { light?: (...args: unknown[]) => Model } | null;
                 if (!data) return `Graphic ${id} has no model`;
                 model = typeof data.light === "function"
                     ? data.light(client.textureLoader, (spec.ambient ?? 0) + 64, (spec.contrast ?? 0) + 850, -30, -50, -30)
@@ -320,7 +399,7 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
                     if (!model) return `Loc ${id} has no model for ${shapeLabel(shape)}`;
                 }
             }
-            model ??= merge(spec.modelIds);
+            model ??= merge(spec.modelIds, extraModels);
             if (!model) return spec.modelIds.length ? `Model ${spec.modelIds[0]} is not in the cache's model archive` : `${kind} ${id} has no model to draw`;
             try {
                 const params = {

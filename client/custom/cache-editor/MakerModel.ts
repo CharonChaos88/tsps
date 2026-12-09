@@ -1,0 +1,1523 @@
+/**
+ * Pure state, hydration, and save-payload helpers for the native NPC Maker and Item Maker
+ * workspaces inside the cache editor. Kept free of React/DOM imports so every transformation can
+ * be tested directly under tsx.
+ */
+
+import type { CacheDefinition, OverlayRow } from "./CacheEditorModel";
+
+/** Reference to a model assigned to a maker slot: cache ID, uploaded asset ID, or unloaded library path. */
+export type ModelSlotRef =
+    | { source: "cache"; id: number }
+    | { source: "asset"; id: number; name?: string }
+    | { source: "library"; path: string; name?: string; storedId?: number | null };
+
+export type EquipmentSlotKey =
+    | "NONE" | "HAT" | "FULL_HELMET" | "MED_HELMET" | "MASK" | "COIF"
+    | "CAPE" | "HOODED_CAPE" | "AMULET" | "WEAPON" | "BODY" | "PLATEBODY"
+    | "SHIELD" | "LEGS" | "GLOVES" | "BOOTS" | "RING" | "ARROWS";
+
+export const EQUIPMENT_SLOTS: Record<EquipmentSlotKey, number> = {
+    NONE: -1,
+    HAT: 0,
+    FULL_HELMET: 0,
+    MED_HELMET: 0,
+    MASK: 0,
+    COIF: 0,
+    CAPE: 1,
+    HOODED_CAPE: 1,
+    AMULET: 2,
+    WEAPON: 3,
+    BODY: 4,
+    PLATEBODY: 4,
+    SHIELD: 5,
+    LEGS: 7,
+    GLOVES: 9,
+    BOOTS: 10,
+    RING: 12,
+    ARROWS: 13,
+};
+
+export const EQUIPMENT_SLOT_BUTTONS: ReadonlyArray<{ key: EquipmentSlotKey; label: string; slot: number }> = [
+    { key: "HAT", label: "Head", slot: 0 },
+    { key: "CAPE", label: "Cape", slot: 1 },
+    { key: "AMULET", label: "Neck", slot: 2 },
+    { key: "ARROWS", label: "Ammo", slot: 13 },
+    { key: "WEAPON", label: "Weapon", slot: 3 },
+    { key: "BODY", label: "Body", slot: 4 },
+    { key: "SHIELD", label: "Shield", slot: 5 },
+    { key: "LEGS", label: "Legs", slot: 7 },
+    { key: "GLOVES", label: "Hands", slot: 9 },
+    { key: "BOOTS", label: "Feet", slot: 10 },
+    { key: "RING", label: "Ring", slot: 12 },
+    { key: "NONE", label: "Inventory only", slot: -1 },
+];
+
+export const BONUS_LABELS = [
+    "Stab attack", "Slash attack", "Crush attack", "Magic attack", "Ranged attack",
+    "Stab defence", "Slash defence", "Crush defence", "Magic defence", "Ranged defence",
+    "Melee strength", "Ranged strength", "Magic damage %", "Prayer",
+] as const;
+
+export const BONUS_GROUPS: ReadonlyArray<{ title: string; indices: readonly number[] }> = [
+    { title: "Attack bonuses", indices: [0, 1, 2, 3, 4] },
+    { title: "Defence bonuses", indices: [5, 6, 7, 8, 9] },
+    { title: "Other bonuses", indices: [10, 11, 12, 13] },
+];
+
+export const SKILL_LABELS = [
+    "Attack", "Defence", "Strength", "Hitpoints", "Ranged", "Prayer", "Magic",
+    "Cooking", "Woodcutting", "Fletching", "Fishing", "Firemaking", "Crafting",
+    "Smithing", "Mining", "Herblore", "Agility", "Thieving", "Slayer", "Farming",
+    "Runecrafting", "Construction", "Hunter", "Sailing",
+] as const;
+
+export const ITEM_COPY_GROUPS = [
+    { id: "all", label: "All base item gameplay" },
+    { id: "equipment", label: "Equipment slot & weapon style" },
+    { id: "bonuses", label: "14 Equipment bonuses" },
+    { id: "requirements", label: "Wear requirements" },
+    { id: "value", label: "Value, alch & flags" },
+    { id: "camera", label: "Inventory model camera" },
+] as const;
+
+export const NPC_COPY_GROUPS = [
+    { id: "all", label: "All base NPC gameplay" },
+    { id: "combat", label: "Combat levels, HP, max hit & style" },
+    { id: "behaviour", label: "Behaviour flags & timing" },
+    { id: "animations", label: "Movement & combat animations" },
+] as const;
+
+export type ItemCopyGroup = (typeof ITEM_COPY_GROUPS)[number]["id"];
+export type NpcCopyGroup = (typeof NPC_COPY_GROUPS)[number]["id"];
+
+export type ItemCategory = "weapon" | "gear" | "ammo" | "consumable" | "noted" | "item";
+
+export const ITEM_CATEGORY_LABELS: Record<ItemCategory, string> = {
+    weapon: "Weapon",
+    gear: "Gear",
+    ammo: "Ammo",
+    consumable: "Consumable",
+    noted: "Noted",
+    item: "Item",
+};
+
+const CONSUMABLE_ACTIONS = new Set(["eat", "drink", "bite", "sip", "consume", "guzzle", "heal"]);
+const GEAR_ACTIONS = new Set(["wear", "equip"]);
+
+/** Classifies an ItemMakerDraft as weapon, gear, ammo, consumable, or general item. */
+export function classifyItemDraft(
+    draft: Pick<ItemMakerDraft, "equipmentType" | "weaponInterface" | "inventoryActions">,
+): ItemCategory {
+    if (draft.equipmentType === "WEAPON" || Boolean(draft.weaponInterface && draft.weaponInterface.trim())) {
+        return "weapon";
+    }
+    if (draft.equipmentType === "ARROWS") return "ammo";
+    const slot = EQUIPMENT_SLOTS[draft.equipmentType] ?? -1;
+    const actions = (draft.inventoryActions ?? [])
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim().toLowerCase());
+    if (slot >= 0 || actions.some((action) => GEAR_ACTIONS.has(action))) return "gear";
+    if (actions.includes("wield")) return "weapon";
+    if (actions.some((action) => CONSUMABLE_ACTIONS.has(action))) return "consumable";
+    return "item";
+}
+
+/** True when the item draft is a weapon (enables Weapon Effects and Special Attack tabs). */
+export function isWeaponDraft(
+    draft: Pick<ItemMakerDraft, "equipmentType" | "weaponInterface" | "inventoryActions">,
+): boolean {
+    return classifyItemDraft(draft) === "weapon";
+}
+
+/** True when any of the 14 equipment combat bonuses is non-zero. */
+export function hasEquipmentStats(bonuses: readonly number[] | undefined | null): boolean {
+    return Array.isArray(bonuses) && bonuses.some((value) => Number.isFinite(value) && Number(value) !== 0);
+}
+
+export type WeaponEffectType =
+    | "poison"
+    | "venom"
+    | "burn"
+    | "freeze"
+    | "damage_boost"
+    | "stat_boost"
+    | "lifesteal"
+    | "prayer_restore"
+    | "stat_drain"
+    | "bonus_damage";
+
+export type WeaponPoisonTier = "p" | "p+" | "p++" | "custom";
+export type WeaponBurnSeverity = "normal" | "incendiary";
+export type WeaponBoostStyle = "all" | "melee" | "ranged" | "magic";
+export type WeaponTargetCategory =
+    | "any" | "npc" | "player"
+    | "undead" | "demon" | "dragon" | "golem" | "vampyre"
+    | "kalphite" | "fiery" | "leafy" | "shade" | "rat";
+export type WeaponBoostSkill = "ATTACK" | "STRENGTH" | "DEFENCE" | "RANGED" | "MAGIC" | "PRAYER" | "HITPOINTS" | "ALL_COMBAT";
+export type WeaponDrainSkill = "DEFENCE" | "ATTACK" | "STRENGTH" | "RANGED" | "MAGIC" | "PRAYER";
+
+export type WeaponEffect =
+    | { type: "poison"; enabled?: boolean; tier: WeaponPoisonTier; chance: number; startDamage?: number }
+    | { type: "venom"; enabled?: boolean; chance: number; startDamage: number }
+    | { type: "burn"; enabled?: boolean; chance: number; damage: number; severity: WeaponBurnSeverity }
+    | { type: "freeze"; enabled?: boolean; chance: number; ticks: number }
+    | { type: "damage_boost"; enabled?: boolean; style: WeaponBoostStyle; target: WeaponTargetCategory; damagePercent: number; accuracyPercent: number }
+    | { type: "stat_boost"; enabled?: boolean; trigger: "passive" | "on_hit"; skill: WeaponBoostSkill; amount: number; percent: number; chance?: number }
+    | { type: "lifesteal"; enabled?: boolean; chance: number; percent: number; minHeal: number; overheal?: boolean }
+    | { type: "prayer_restore"; enabled?: boolean; chance: number; percent: number; flat: number }
+    | { type: "stat_drain"; enabled?: boolean; chance: number; skill: WeaponDrainSkill; flat: number; percent: number }
+    | { type: "bonus_damage"; enabled?: boolean; chance: number; minDamage: number; maxDamage: number; graphicId?: number; message?: string };
+
+export const WEAPON_EFFECT_PRESETS: ReadonlyArray<{
+    type: WeaponEffectType;
+    label: string;
+    category: "status" | "boost" | "combat";
+    hint: string;
+}> = [
+    { type: "poison", label: "Poison", category: "status", hint: "Inflicts OSRS poison (p / p+ / p++ / custom) on hit" },
+    { type: "venom", label: "Venom", category: "status", hint: "Inflicts escalating venom damage on hit" },
+    { type: "burn", label: "Burn", category: "status", hint: "Applies stacking burn damage over time on hit" },
+    { type: "freeze", label: "Freeze", category: "status", hint: "Binds/freezes the target in place on hit" },
+    { type: "damage_boost", label: "Damage / Bane Boost", category: "boost", hint: "Passive % damage & accuracy bonus (any target or monster category)" },
+    { type: "stat_boost", label: "Skill Boost", category: "boost", hint: "Boosts combat stats passively while wielded or on hit" },
+    { type: "lifesteal", label: "Lifesteal", category: "combat", hint: "Heals HP based on damage dealt" },
+    { type: "prayer_restore", label: "Prayer Restore", category: "combat", hint: "Restores Prayer points on hit" },
+    { type: "stat_drain", label: "Stat Drain", category: "combat", hint: "Drains enemy combat stats (e.g. Defence) on hit" },
+    { type: "bonus_damage", label: "Bonus Hit Proc", category: "combat", hint: "Deals an extra damage proc with optional graphic & chat text" },
+];
+
+export const WEAPON_TARGET_CATEGORIES: ReadonlyArray<{ value: WeaponTargetCategory; label: string }> = [
+    { value: "any", label: "Any target" },
+    { value: "npc", label: "All NPCs (PvM)" },
+    { value: "player", label: "Players (PvP)" },
+    { value: "dragon", label: "Dragons" },
+    { value: "demon", label: "Demons" },
+    { value: "undead", label: "Undead" },
+    { value: "vampyre", label: "Vampyres" },
+    { value: "golem", label: "Golems" },
+    { value: "kalphite", label: "Kalphites" },
+    { value: "fiery", label: "Fiery creatures" },
+    { value: "leafy", label: "Leafy creatures" },
+    { value: "shade", label: "Shades" },
+    { value: "rat", label: "Rats" },
+];
+
+export const WEAPON_BOOST_SKILLS: ReadonlyArray<{ value: WeaponBoostSkill; label: string }> = [
+    { value: "ALL_COMBAT", label: "All Combat (Atk/Str/Def/Rng/Mag)" },
+    { value: "STRENGTH", label: "Strength" },
+    { value: "ATTACK", label: "Attack" },
+    { value: "DEFENCE", label: "Defence" },
+    { value: "RANGED", label: "Ranged" },
+    { value: "MAGIC", label: "Magic" },
+    { value: "PRAYER", label: "Prayer" },
+    { value: "HITPOINTS", label: "Hitpoints" },
+];
+
+export const WEAPON_DRAIN_SKILLS: ReadonlyArray<{ value: WeaponDrainSkill; label: string }> = [
+    { value: "DEFENCE", label: "Defence" },
+    { value: "ATTACK", label: "Attack" },
+    { value: "STRENGTH", label: "Strength" },
+    { value: "RANGED", label: "Ranged" },
+    { value: "MAGIC", label: "Magic" },
+    { value: "PRAYER", label: "Prayer (PvP)" },
+];
+
+export function createDefaultWeaponEffect(type: WeaponEffectType): WeaponEffect {
+    switch (type) {
+        case "poison": return { type: "poison", tier: "p++", chance: 25 };
+        case "venom": return { type: "venom", chance: 25, startDamage: 6 };
+        case "burn": return { type: "burn", chance: 25, damage: 10, severity: "normal" };
+        case "freeze": return { type: "freeze", chance: 25, ticks: 10 };
+        case "damage_boost": return { type: "damage_boost", style: "all", target: "any", damagePercent: 15, accuracyPercent: 10 };
+        case "stat_boost": return { type: "stat_boost", trigger: "passive", skill: "STRENGTH", amount: 5, percent: 0 };
+        case "lifesteal": return { type: "lifesteal", chance: 25, percent: 25, minHeal: 1 };
+        case "prayer_restore": return { type: "prayer_restore", chance: 25, percent: 25, flat: 0 };
+        case "stat_drain": return { type: "stat_drain", chance: 25, skill: "DEFENCE", flat: 5, percent: 0 };
+        case "bonus_damage": return { type: "bonus_damage", chance: 20, minDamage: 2, maxDamage: 8 };
+    }
+}
+
+export function cloneWeaponEffects(effects: readonly WeaponEffect[] | undefined | null): WeaponEffect[] {
+    if (!Array.isArray(effects)) return [];
+    return effects.map((entry) => ({ ...entry }));
+}
+
+export function summarizeWeaponEffect(effect: WeaponEffect): string {
+    switch (effect.type) {
+        case "poison": {
+            const start = effect.tier === "p" ? 4 : effect.tier === "p+" ? 5 : effect.tier === "p++" ? 6 : (effect.startDamage ?? 6);
+            return `${effect.chance}% on hit · Poison (${effect.tier}, starts at ${start})`;
+        }
+        case "venom":
+            return `${effect.chance}% on hit · Venom (starts at ${effect.startDamage}, ramps to 20)`;
+        case "burn":
+            return `${effect.chance}% on hit · ${effect.severity === "incendiary" ? "Incendiary burn" : "Burn"} (${effect.damage} total dmg)`;
+        case "freeze":
+            return `${effect.chance}% on hit · Freeze for ${effect.ticks} ticks (${(effect.ticks * 0.6).toFixed(1)}s)`;
+        case "damage_boost": {
+            const parts: string[] = [];
+            if (effect.damagePercent) parts.push(`${effect.damagePercent > 0 ? "+" : ""}${effect.damagePercent}% dmg`);
+            if (effect.accuracyPercent) parts.push(`${effect.accuracyPercent > 0 ? "+" : ""}${effect.accuracyPercent}% acc`);
+            const target = effect.target === "any" ? "all targets" : `vs ${effect.target}`;
+            return `${parts.length ? parts.join(" & ") : "0%"} (${effect.style}, ${target})`;
+        }
+        case "stat_boost": {
+            const skillLabel = WEAPON_BOOST_SKILLS.find((s) => s.value === effect.skill)?.label ?? effect.skill;
+            const amountParts = [effect.amount ? `+${effect.amount}` : "", effect.percent ? `+${effect.percent}%` : ""].filter(Boolean).join(" ");
+            return effect.trigger === "passive"
+                ? `Passive while wielded · ${amountParts || "+0"} ${skillLabel}`
+                : `${effect.chance ?? 25}% on hit · ${amountParts || "+0"} ${skillLabel}`;
+        }
+        case "lifesteal":
+            return `${effect.chance}% on hit · Heal ${effect.percent}% of dmg (min ${effect.minHeal}${effect.overheal ? ", overheals" : ""})`;
+        case "prayer_restore": {
+            const parts = [effect.percent ? `${effect.percent}% of dmg` : "", effect.flat ? `+${effect.flat} flat` : ""].filter(Boolean).join(" + ");
+            return `${effect.chance}% on hit · Restore ${parts || "0"} Prayer`;
+        }
+        case "stat_drain": {
+            const parts = [effect.flat ? `${effect.flat} lvls` : "", effect.percent ? `${effect.percent}%` : ""].filter(Boolean).join(" + ");
+            return `${effect.chance}% on hit · Drain target ${effect.skill.toLowerCase()} by ${parts || "0"}`;
+        }
+        case "bonus_damage":
+            return `${effect.chance}% on hit · Extra ${effect.minDamage}–${effect.maxDamage} hit${effect.graphicId !== undefined && effect.graphicId >= 0 ? ` (gfx ${effect.graphicId})` : ""}`;
+    }
+}
+
+export type ServerItemGameplay = {
+    kind: "item";
+    id: number;
+    name: string;
+    examine: string;
+    equipmentType: string;
+    weaponInterface: string;
+    weaponInterfaces?: string[];
+    doubleHanded: boolean;
+    stackable: boolean;
+    tradeable: boolean;
+    dropable: boolean;
+    sellable: boolean;
+    value: number;
+    highAlch: number;
+    lowAlch: number;
+    weight: number;
+    attackSpeed: number;
+    attackRange: number;
+    bonuses: number[];
+    requirements: number[];
+    specialAttack: { from?: number; energy?: number } | null;
+};
+
+export type ServerNpcGameplay = {
+    kind: "npc";
+    id: number;
+    name: string;
+    examine: string;
+    combatLevel: number;
+    hitpoints: number;
+    maxHit: number;
+    attackSpeed: number;
+    attackType: "MELEE" | "RANGED" | "MAGIC";
+    aggressive: boolean;
+    attackable: boolean;
+    poisonous: boolean;
+    venomous: boolean;
+    immunePoison: boolean;
+    immuneVenom: boolean;
+    size: number;
+    respawn: number;
+    walkRadius: number;
+    huntRange: number;
+    attackAnim: number;
+    blockAnim: number;
+    deathAnim: number;
+};
+
+export type ItemMakerDraft = {
+    id: number;
+    baseId: number | null;
+    baseName: string | null;
+    name: string;
+    examine: string;
+    isMembers: boolean;
+    // Models
+    model: ModelSlotRef | null;
+    maleModel: ModelSlotRef | null;
+    maleModel1: ModelSlotRef | null;
+    maleModel2: ModelSlotRef | null;
+    femaleModel: ModelSlotRef | null;
+    femaleModel1: ModelSlotRef | null;
+    femaleModel2: ModelSlotRef | null;
+    maleHeadModel: ModelSlotRef | null;
+    femaleHeadModel: ModelSlotRef | null;
+    // Transform & lighting
+    resizeX: number;
+    resizeY: number;
+    resizeZ: number;
+    ambient: number;
+    contrast: number;
+    // Inventory model camera
+    zoom2d: number;
+    xan2d: number;
+    yan2d: number;
+    zan2d: number;
+    offsetX2d: number;
+    offsetY2d: number;
+    // Actions
+    inventoryActions: Array<string | null>;
+    groundActions: Array<string | null>;
+    // Recolors
+    recolorFrom: number[];
+    recolorTo: number[];
+    retextureFrom: number[];
+    retextureTo: number[];
+    // Base-item gameplay
+    equipmentType: EquipmentSlotKey;
+    weaponInterface: string;
+    doubleHanded: boolean;
+    attackSpeed: number;
+    attackRange: number;
+    bonuses: number[];
+    requirements: number[];
+    value: number;
+    highAlch: number;
+    lowAlch: number;
+    weight: number;
+    stackable: boolean;
+    tradeable: boolean;
+    dropable: boolean;
+    sellable: boolean;
+    specialFrom: number;
+    specialEnergy: number;
+    /** Composable server-side weapon effects saved on the item's `custom-items.json` row. */
+    effects: WeaponEffect[];
+    /** Original base cache params to preserve unrelated params when saving. */
+    baseParams: Record<string, string | number>;
+};
+
+export type NpcMakerDraft = {
+    id: number;
+    baseId: number | null;
+    baseName: string | null;
+    name: string;
+    desc: string;
+    modelIds: ModelSlotRef[];
+    chatheadModelIds: ModelSlotRef[];
+    size: number;
+    widthScale: number;
+    heightScale: number;
+    ambient: number;
+    contrast: number;
+    actions: Array<string | null>;
+    // Animations
+    idleSeqId: number;
+    walkSeqId: number;
+    runSeqId: number;
+    turnLeftSeqId: number;
+    turnRightSeqId: number;
+    attackAnim: number;
+    blockAnim: number;
+    deathAnim: number;
+    // Combat & behaviour
+    combatLevel: number;
+    hitpoints: number;
+    maxHit: number;
+    attackSpeed: number;
+    attackType: "MELEE" | "RANGED" | "MAGIC";
+    attackLevel: number;
+    strengthLevel: number;
+    defenceLevel: number;
+    rangedLevel: number;
+    magicLevel: number;
+    aggressive: boolean;
+    poisonous: boolean;
+    venomous: boolean;
+    immunePoison: boolean;
+    immuneVenom: boolean;
+    respawn: number;
+    walkRadius: number;
+    huntRange: number;
+    // Display flags
+    isVisible: boolean;
+    isClickable: boolean;
+    isInteractable: boolean;
+    isClipped: boolean;
+    drawMapDot: boolean;
+    isFollower: boolean;
+    // Recolors
+    recolorFrom: number[];
+    recolorTo: number[];
+    retextureFrom: number[];
+    retextureTo: number[];
+};
+
+export const NPC_COMBAT_PRESETS: ReadonlyArray<{
+    id: string;
+    label: string;
+    values: Pick<NpcMakerDraft, "combatLevel" | "hitpoints" | "maxHit" | "attackSpeed" | "attackLevel" | "strengthLevel" | "defenceLevel" | "rangedLevel" | "magicLevel">;
+}> = [
+    { id: "critter", label: "Low mob (Lv 12)", values: { combatLevel: 12, hitpoints: 18, maxHit: 3, attackSpeed: 4, attackLevel: 10, strengthLevel: 10, defenceLevel: 10, rangedLevel: 1, magicLevel: 1 } },
+    { id: "fighter", label: "Mid fighter (Lv 85)", values: { combatLevel: 85, hitpoints: 95, maxHit: 12, attackSpeed: 4, attackLevel: 70, strengthLevel: 70, defenceLevel: 65, rangedLevel: 1, magicLevel: 1 } },
+    { id: "miniboss", label: "Demi-boss (Lv 180)", values: { combatLevel: 180, hitpoints: 250, maxHit: 24, attackSpeed: 4, attackLevel: 150, strengthLevel: 150, defenceLevel: 130, rangedLevel: 120, magicLevel: 120 } },
+    { id: "boss", label: "Boss (Lv 350)", values: { combatLevel: 350, hitpoints: 650, maxHit: 42, attackSpeed: 5, attackLevel: 260, strengthLevel: 260, defenceLevel: 220, rangedLevel: 240, magicLevel: 240 } },
+];
+
+export function modelRefFromId(id: unknown): ModelSlotRef | null {
+    if (!Number.isInteger(id) || (id as number) < 0) return null;
+    const numeric = id as number;
+    return numeric >= 1000000 ? { source: "asset", id: numeric } : { source: "cache", id: numeric };
+}
+
+export function formatModelSlotRef(ref: ModelSlotRef | null): string {
+    if (!ref) return "None (-1)";
+    if (ref.source === "library") {
+        return ref.storedId ? `${ref.path} (asset ${ref.storedId})` : `${ref.path} (not in cache · auto-imports on save)`;
+    }
+    if (ref.source === "asset") return ref.name ? `Asset ${ref.id} (${ref.name})` : `Asset ${ref.id}`;
+    return `Cache model ${ref.id}`;
+}
+
+export function equipmentKeyFromWearPos(wearPos: unknown, wearPos2?: unknown): EquipmentSlotKey {
+    if (wearPos === 3 && wearPos2 === 5) return "WEAPON";
+    const found = (Object.entries(EQUIPMENT_SLOTS) as Array<[EquipmentSlotKey, number]>).find(([, slot]) => slot === wearPos);
+    return found ? found[0] : "NONE";
+}
+
+export function defaultInventoryActionsForSlot(slot: EquipmentSlotKey): Array<string | null> {
+    if (slot === "NONE") return [null, null, null, null, "Drop"];
+    const action = slot === "WEAPON" || slot === "SHIELD" ? "Wield" : "Wear";
+    return [null, action, null, null, "Drop"];
+}
+
+export function createBlankItemDraft(id: number): ItemMakerDraft {
+    return {
+        id,
+        baseId: null,
+        baseName: null,
+        name: "",
+        examine: "",
+        isMembers: false,
+        model: null,
+        maleModel: null,
+        maleModel1: null,
+        maleModel2: null,
+        femaleModel: null,
+        femaleModel1: null,
+        femaleModel2: null,
+        maleHeadModel: null,
+        femaleHeadModel: null,
+        resizeX: 128,
+        resizeY: 128,
+        resizeZ: 128,
+        ambient: 0,
+        contrast: 0,
+        zoom2d: 2000,
+        xan2d: 0,
+        yan2d: 0,
+        zan2d: 0,
+        offsetX2d: 0,
+        offsetY2d: 0,
+        inventoryActions: [null, null, null, null, "Drop"],
+        groundActions: [null, null, "Take", null, null],
+        recolorFrom: [],
+        recolorTo: [],
+        retextureFrom: [],
+        retextureTo: [],
+        equipmentType: "NONE",
+        weaponInterface: "",
+        doubleHanded: false,
+        attackSpeed: 4,
+        attackRange: 1,
+        bonuses: Array(14).fill(0),
+        requirements: Array(24).fill(0),
+        value: 0,
+        highAlch: 0,
+        lowAlch: 0,
+        weight: 0,
+        stackable: false,
+        tradeable: false,
+        dropable: true,
+        sellable: false,
+        specialFrom: -1,
+        specialEnergy: 50,
+        effects: [],
+        baseParams: {},
+    };
+}
+
+export function createBlankNpcDraft(id: number): NpcMakerDraft {
+    return {
+        id,
+        baseId: null,
+        baseName: null,
+        name: "",
+        desc: "",
+        modelIds: [],
+        chatheadModelIds: [],
+        size: 1,
+        widthScale: 128,
+        heightScale: 128,
+        ambient: 0,
+        contrast: 0,
+        actions: [null, "Attack", null, null, null],
+        idleSeqId: -1,
+        walkSeqId: -1,
+        runSeqId: -1,
+        turnLeftSeqId: -1,
+        turnRightSeqId: -1,
+        attackAnim: -1,
+        blockAnim: -1,
+        deathAnim: -1,
+        combatLevel: 1,
+        hitpoints: 10,
+        maxHit: 1,
+        attackSpeed: 4,
+        attackType: "MELEE",
+        attackLevel: 1,
+        strengthLevel: 1,
+        defenceLevel: 1,
+        rangedLevel: 1,
+        magicLevel: 1,
+        aggressive: false,
+        poisonous: false,
+        venomous: false,
+        immunePoison: false,
+        immuneVenom: false,
+        respawn: 25,
+        walkRadius: 3,
+        huntRange: 3,
+        isVisible: true,
+        isClickable: true,
+        isInteractable: true,
+        isClipped: true,
+        drawMapDot: true,
+        isFollower: false,
+        recolorFrom: [],
+        recolorTo: [],
+        retextureFrom: [],
+        retextureTo: [],
+    };
+}
+
+function normalizeActions(value: unknown, fallback: Array<string | null>): Array<string | null> {
+    if (!Array.isArray(value)) return [...fallback];
+    return Array.from({ length: 5 }, (_, index) => {
+        const entry = value[index];
+        return typeof entry === "string" && entry.trim() !== "" ? entry : null;
+    });
+}
+
+function numArray(value: unknown): number[] {
+    return Array.isArray(value) ? value.map((entry) => Number(entry) || 0) : [];
+}
+
+function cleanParams(value: unknown): Record<string, string | number> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const out: Record<string, string | number> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+        if (/^\d+$/.test(key) && (typeof entry === "string" || typeof entry === "number")) out[key] = entry;
+    }
+    return out;
+}
+
+/** Populates an ItemMakerDraft from a cache base item (definition + server gameplay) and optional saved row. */
+export function hydrateItemDraft(
+    id: number,
+    baseDef: CacheDefinition | null,
+    baseGameplay: ServerItemGameplay | null,
+    savedRow?: OverlayRow | null,
+    savedGameplay?: Record<string, unknown> | null,
+): ItemMakerDraft {
+    const draft = createBlankItemDraft(id);
+    const values = { ...(baseDef?.values ?? {}), ...(savedRow?.fields ?? {}) } as Record<string, unknown>;
+    const gp = { ...(baseGameplay ?? {}), ...(savedGameplay ?? {}) } as Partial<ServerItemGameplay>;
+
+    draft.baseId = savedRow ? savedRow.baseId : (baseDef?.id ?? null);
+    draft.baseName = baseDef?.name ?? baseGameplay?.name ?? null;
+    draft.name = typeof values.name === "string" ? values.name : (baseDef ? `${baseDef.name ?? "Item"} (custom)` : "");
+    if (!savedRow && baseDef?.name) {
+        draft.name = `Custom ${baseDef.name}`;
+    }
+    draft.examine = typeof values.examine === "string" ? values.examine : (gp.examine ?? "");
+    draft.isMembers = Boolean(values.isMembers ?? false);
+
+    draft.model = modelRefFromId(values.model);
+    draft.maleModel = modelRefFromId(values.maleModel);
+    draft.maleModel1 = modelRefFromId(values.maleModel1);
+    draft.maleModel2 = modelRefFromId(values.maleModel2);
+    draft.femaleModel = modelRefFromId(values.femaleModel);
+    draft.femaleModel1 = modelRefFromId(values.femaleModel1);
+    draft.femaleModel2 = modelRefFromId(values.femaleModel2);
+    draft.maleHeadModel = modelRefFromId(values.maleHeadModel);
+    draft.femaleHeadModel = modelRefFromId(values.femaleHeadModel);
+
+    draft.resizeX = Number.isInteger(values.resizeX) ? (values.resizeX as number) : 128;
+    draft.resizeY = Number.isInteger(values.resizeY) ? (values.resizeY as number) : 128;
+    draft.resizeZ = Number.isInteger(values.resizeZ) ? (values.resizeZ as number) : 128;
+    draft.ambient = Number.isInteger(values.ambient) ? (values.ambient as number) : 0;
+    draft.contrast = Number.isInteger(values.contrast) ? (values.contrast as number) : 0;
+
+    draft.zoom2d = Number.isInteger(values.zoom2d) ? (values.zoom2d as number) : 2000;
+    draft.xan2d = Number.isInteger(values.xan2d) ? (values.xan2d as number) : 0;
+    draft.yan2d = Number.isInteger(values.yan2d) ? (values.yan2d as number) : 0;
+    draft.zan2d = Number.isInteger(values.zan2d) ? (values.zan2d as number) : 0;
+    draft.offsetX2d = Number.isInteger(values.offsetX2d) ? (values.offsetX2d as number) : 0;
+    draft.offsetY2d = Number.isInteger(values.offsetY2d) ? (values.offsetY2d as number) : 0;
+
+    const eqRaw = typeof gp.equipmentType === "string" && gp.equipmentType in EQUIPMENT_SLOTS
+        ? (gp.equipmentType as EquipmentSlotKey)
+        : equipmentKeyFromWearPos(values.wearPos, values.wearPos2);
+    draft.equipmentType = eqRaw;
+    draft.weaponInterface = typeof gp.weaponInterface === "string" ? gp.weaponInterface : "";
+    draft.doubleHanded = typeof gp.doubleHanded === "boolean" ? gp.doubleHanded : (values.wearPos === 3 && values.wearPos2 === 5);
+
+    draft.inventoryActions = normalizeActions(values.inventoryActions, defaultInventoryActionsForSlot(eqRaw));
+    draft.groundActions = normalizeActions(values.groundActions, [null, null, "Take", null, null]);
+
+    draft.recolorFrom = numArray(values.recolorFrom);
+    draft.recolorTo = numArray(values.recolorTo);
+    draft.retextureFrom = numArray(values.retextureFrom);
+    draft.retextureTo = numArray(values.retextureTo);
+
+    draft.baseParams = cleanParams(baseDef?.values?.params);
+    const mergedParams = cleanParams(values.params);
+    const paramSpeed = Number(mergedParams["14"]);
+    const paramRange = Number(mergedParams["13"]);
+    draft.attackSpeed = Number.isInteger(gp.attackSpeed) && (gp.attackSpeed as number) > 0
+        ? (gp.attackSpeed as number)
+        : (Number.isInteger(paramSpeed) && paramSpeed > 0 ? paramSpeed : 4);
+    draft.attackRange = Number.isInteger(gp.attackRange) && (gp.attackRange as number) > 0
+        ? (gp.attackRange as number)
+        : (Number.isInteger(paramRange) && paramRange > 0 ? paramRange : 1);
+
+    draft.bonuses = Array.from({ length: 14 }, (_, index) => Number(gp.bonuses?.[index] ?? 0) || 0);
+    draft.requirements = Array.from({ length: 24 }, (_, index) => Number(gp.requirements?.[index] ?? 0) || 0);
+
+    draft.value = Number.isFinite(gp.value) ? Math.max(0, Math.round(gp.value as number)) : (Number.isInteger(values.price) ? (values.price as number) : 0);
+    draft.highAlch = Number.isFinite(gp.highAlch) ? Math.max(0, Math.round(gp.highAlch as number)) : Math.floor(draft.value * 0.6);
+    draft.lowAlch = Number.isFinite(gp.lowAlch) ? Math.max(0, Math.round(gp.lowAlch as number)) : Math.floor(draft.value * 0.4);
+    draft.weight = Number.isFinite(values.weight) ? Number(values.weight) : (Number.isFinite(gp.weight) ? Number(gp.weight) : 0);
+
+    draft.stackable = typeof gp.stackable === "boolean" ? gp.stackable : values.stackability === 1;
+    draft.tradeable = typeof gp.tradeable === "boolean" ? gp.tradeable : Boolean(values.isTradable);
+    draft.dropable = typeof gp.dropable === "boolean" ? gp.dropable : draft.inventoryActions[4]?.toLowerCase() === "drop";
+    draft.sellable = typeof gp.sellable === "boolean" ? gp.sellable : false;
+
+    const special = gp.specialAttack;
+    draft.specialFrom = Number.isInteger(special?.from) ? (special!.from as number) : -1;
+    draft.specialEnergy = Number.isInteger(special?.energy) ? (special!.energy as number) : 50;
+
+    return draft;
+}
+
+/** Copies a chosen gameplay group from a source base item without touching the authored models. */
+export function copyItemGameplayGroup(
+    current: ItemMakerDraft,
+    sourceDef: CacheDefinition | null,
+    sourceGameplay: ServerItemGameplay | null,
+    group: ItemCopyGroup,
+): ItemMakerDraft {
+    const donor = hydrateItemDraft(current.id, sourceDef, sourceGameplay);
+    const next: ItemMakerDraft = { ...current, bonuses: [...current.bonuses], requirements: [...current.requirements], inventoryActions: [...current.inventoryActions] };
+    if (group === "all" || group === "equipment") {
+        next.equipmentType = donor.equipmentType;
+        next.weaponInterface = donor.weaponInterface;
+        next.doubleHanded = donor.doubleHanded;
+        next.attackSpeed = donor.attackSpeed;
+        next.attackRange = donor.attackRange;
+        next.inventoryActions = [...donor.inventoryActions];
+        next.specialFrom = donor.specialFrom;
+        next.specialEnergy = donor.specialEnergy;
+    }
+    if (group === "all" || group === "bonuses") {
+        next.bonuses = [...donor.bonuses];
+    }
+    if (group === "all" || group === "requirements") {
+        next.requirements = [...donor.requirements];
+    }
+    if (group === "all" || group === "value") {
+        next.value = donor.value;
+        next.highAlch = donor.highAlch;
+        next.lowAlch = donor.lowAlch;
+        next.weight = donor.weight;
+        next.isMembers = donor.isMembers;
+        next.stackable = donor.stackable;
+        next.tradeable = donor.tradeable;
+        next.dropable = donor.dropable;
+        next.sellable = donor.sellable;
+    }
+    if (group === "all" || group === "camera") {
+        next.zoom2d = donor.zoom2d;
+        next.xan2d = donor.xan2d;
+        next.yan2d = donor.yan2d;
+        next.zan2d = donor.zan2d;
+        next.offsetX2d = donor.offsetX2d;
+        next.offsetY2d = donor.offsetY2d;
+    }
+    return next;
+}
+
+/** Populates an NpcMakerDraft from a cache base NPC (definition + server gameplay) and optional saved row. */
+export function hydrateNpcDraft(
+    id: number,
+    baseDef: CacheDefinition | null,
+    baseGameplay: ServerNpcGameplay | null,
+    savedRow?: OverlayRow | null,
+    savedGameplay?: Record<string, unknown> | null,
+): NpcMakerDraft {
+    const draft = createBlankNpcDraft(id);
+    const values = { ...(baseDef?.values ?? {}), ...(savedRow?.fields ?? {}) } as Record<string, unknown>;
+    const gp = { ...(baseGameplay ?? {}), ...(savedGameplay ?? {}) } as Partial<ServerNpcGameplay>;
+
+    draft.baseId = savedRow ? savedRow.baseId : (baseDef?.id ?? null);
+    draft.baseName = baseDef?.name ?? baseGameplay?.name ?? null;
+    draft.name = typeof values.name === "string" ? values.name : "";
+    if (!savedRow && baseDef?.name) draft.name = `Custom ${baseDef.name}`;
+    draft.desc = typeof values.desc === "string" ? values.desc : (gp.examine ?? "");
+
+    const rawModels = Array.isArray(values.modelIds) ? values.modelIds : [];
+    draft.modelIds = rawModels.map(modelRefFromId).filter((entry): entry is ModelSlotRef => entry !== null);
+    const rawHeads = Array.isArray(values.chatheadModelIds) ? values.chatheadModelIds : [];
+    draft.chatheadModelIds = rawHeads.map(modelRefFromId).filter((entry): entry is ModelSlotRef => entry !== null);
+
+    draft.size = Number.isInteger(values.size) ? Math.max(1, values.size as number) : (gp.size ?? 1);
+    draft.widthScale = Number.isInteger(values.widthScale) ? Math.max(1, values.widthScale as number) : 128;
+    draft.heightScale = Number.isInteger(values.heightScale) ? Math.max(1, values.heightScale as number) : 128;
+    draft.ambient = Number.isInteger(values.ambient) ? (values.ambient as number) : 0;
+    draft.contrast = Number.isInteger(values.contrast) ? (values.contrast as number) : 0;
+
+    draft.actions = normalizeActions(values.actions, [null, gp.attackable === false ? null : "Attack", null, null, null]);
+
+    draft.idleSeqId = Number.isInteger(values.idleSeqId) ? (values.idleSeqId as number) : -1;
+    draft.walkSeqId = Number.isInteger(values.walkSeqId) ? (values.walkSeqId as number) : -1;
+    draft.runSeqId = Number.isInteger(values.runSeqId) ? (values.runSeqId as number) : -1;
+    draft.turnLeftSeqId = Number.isInteger(values.turnLeftSeqId) ? (values.turnLeftSeqId as number) : -1;
+    draft.turnRightSeqId = Number.isInteger(values.turnRightSeqId) ? (values.turnRightSeqId as number) : -1;
+
+    draft.attackAnim = Number.isInteger(gp.attackAnim) ? (gp.attackAnim as number) : -1;
+    draft.blockAnim = Number.isInteger(gp.blockAnim) ? (gp.blockAnim as number) : -1;
+    draft.deathAnim = Number.isInteger(gp.deathAnim) ? (gp.deathAnim as number) : -1;
+
+    draft.combatLevel = Number.isInteger(values.combatLevel) ? Math.max(0, values.combatLevel as number) : (gp.combatLevel ?? 1);
+    draft.hitpoints = Number.isInteger(values.hitpoints) ? Math.max(1, values.hitpoints as number) : (gp.hitpoints ?? 10);
+    draft.maxHit = Number.isInteger(gp.maxHit) ? Math.max(0, gp.maxHit as number) : 1;
+    draft.attackSpeed = Number.isInteger(values.attackSpeed) && (values.attackSpeed as number) > 0
+        ? (values.attackSpeed as number)
+        : (Number.isInteger(gp.attackSpeed) && (gp.attackSpeed as number) > 0 ? (gp.attackSpeed as number) : 4);
+    draft.attackType = gp.attackType === "RANGED" || gp.attackType === "MAGIC" ? gp.attackType : "MELEE";
+
+    draft.attackLevel = Number.isInteger(values.attackLevel) ? (values.attackLevel as number) : 1;
+    draft.strengthLevel = Number.isInteger(values.strengthLevel) ? (values.strengthLevel as number) : 1;
+    draft.defenceLevel = Number.isInteger(values.defenceLevel) ? (values.defenceLevel as number) : 1;
+    draft.rangedLevel = Number.isInteger(values.rangedLevel) ? (values.rangedLevel as number) : 1;
+    draft.magicLevel = Number.isInteger(values.magicLevel) ? (values.magicLevel as number) : 1;
+
+    draft.aggressive = Boolean(gp.aggressive ?? false);
+    draft.poisonous = Boolean(gp.poisonous ?? false);
+    draft.venomous = Boolean(gp.venomous ?? false);
+    draft.immunePoison = Boolean(gp.immunePoison ?? false);
+    draft.immuneVenom = Boolean(gp.immuneVenom ?? false);
+    draft.respawn = Number.isInteger(gp.respawn) ? Math.max(0, gp.respawn as number) : 25;
+    draft.walkRadius = Number.isInteger(gp.walkRadius) ? Math.max(0, gp.walkRadius as number) : 3;
+    draft.huntRange = Number.isInteger(gp.huntRange) ? Math.max(0, gp.huntRange as number) : 3;
+
+    draft.isVisible = values.isVisible !== false;
+    draft.isClickable = values.isClickable !== false;
+    draft.isInteractable = values.isInteractable !== false;
+    draft.isClipped = values.isClipped !== false;
+    draft.drawMapDot = values.drawMapDot !== false;
+    draft.isFollower = Boolean(values.isFollower ?? false);
+
+    draft.recolorFrom = numArray(values.recolorFrom);
+    draft.recolorTo = numArray(values.recolorTo);
+    draft.retextureFrom = numArray(values.retextureFrom);
+    draft.retextureTo = numArray(values.retextureTo);
+
+    return draft;
+}
+
+export function copyNpcGameplayGroup(
+    current: NpcMakerDraft,
+    sourceDef: CacheDefinition | null,
+    sourceGameplay: ServerNpcGameplay | null,
+    group: NpcCopyGroup,
+): NpcMakerDraft {
+    const donor = hydrateNpcDraft(current.id, sourceDef, sourceGameplay);
+    const next: NpcMakerDraft = { ...current, actions: [...current.actions] };
+    if (group === "all" || group === "combat") {
+        next.combatLevel = donor.combatLevel;
+        next.hitpoints = donor.hitpoints;
+        next.maxHit = donor.maxHit;
+        next.attackSpeed = donor.attackSpeed;
+        next.attackType = donor.attackType;
+        next.attackLevel = donor.attackLevel;
+        next.strengthLevel = donor.strengthLevel;
+        next.defenceLevel = donor.defenceLevel;
+        next.rangedLevel = donor.rangedLevel;
+        next.magicLevel = donor.magicLevel;
+    }
+    if (group === "all" || group === "behaviour") {
+        next.size = donor.size;
+        next.aggressive = donor.aggressive;
+        next.poisonous = donor.poisonous;
+        next.venomous = donor.venomous;
+        next.immunePoison = donor.immunePoison;
+        next.immuneVenom = donor.immuneVenom;
+        next.respawn = donor.respawn;
+        next.walkRadius = donor.walkRadius;
+        next.huntRange = donor.huntRange;
+        next.actions = [...donor.actions];
+    }
+    if (group === "all" || group === "animations") {
+        next.idleSeqId = donor.idleSeqId;
+        next.walkSeqId = donor.walkSeqId;
+        next.runSeqId = donor.runSeqId;
+        next.turnLeftSeqId = donor.turnLeftSeqId;
+        next.turnRightSeqId = donor.turnRightSeqId;
+        next.attackAnim = donor.attackAnim;
+        next.blockAnim = donor.blockAnim;
+        next.deathAnim = donor.deathAnim;
+    }
+    return next;
+}
+
+/** Collects every unloaded library path referenced by a list of model refs (deduplicated, in order). */
+export function pendingLibraryPaths(refs: ReadonlyArray<ModelSlotRef | null>): string[] {
+    const paths: string[] = [];
+    for (const ref of refs) {
+        if (ref && ref.source === "library" && !ref.storedId && !paths.includes(ref.path)) {
+            paths.push(ref.path);
+        }
+    }
+    return paths;
+}
+
+/** Resolves a ModelSlotRef to a real numeric ID using an imported-path map, or -1 if unset. */
+export function resolveSlotModelId(ref: ModelSlotRef | null, importedIds: ReadonlyMap<string, number>): number {
+    if (!ref) return -1;
+    if (ref.source === "library") {
+        const id = ref.storedId ?? importedIds.get(ref.path);
+        if (!Number.isInteger(id)) throw new Error(`Library model "${ref.path}" has not been imported yet`);
+        return id as number;
+    }
+    return ref.id;
+}
+
+/**
+ * Builds the `{ row, gameplay }` payload for POST /definitions from an ItemMakerDraft.
+ * Encodes bonuses, attack speed and attack range into cache params as well as server gameplay
+ * so both client tooltips and server combat see the authored stats.
+ */
+export function buildItemSavePayload(
+    draft: ItemMakerDraft,
+    importedIds: ReadonlyMap<string, number>,
+): { row: OverlayRow; gameplay: Record<string, unknown> } {
+    const name = draft.name.trim();
+    if (!name) throw new Error("Give the custom item a name");
+    const invModel = resolveSlotModelId(draft.model, importedIds);
+    if (invModel < 0) throw new Error("Select an inventory model for the custom item");
+
+    const wearPos = EQUIPMENT_SLOTS[draft.equipmentType] ?? -1;
+    const wearPos2 = draft.equipmentType === "WEAPON" && draft.doubleHanded ? 5 : -1;
+
+    // Encode equipment stat params in OSRS's canonical param IDs (matches ItemDefinition.ts).
+    const params: Record<string, string | number> = { ...draft.baseParams };
+    const hasNonZeroBonus = draft.bonuses.some((value) => value !== 0);
+    if (hasNonZeroBonus || wearPos >= 0) {
+        for (let i = 0; i <= 10; i++) params[String(i)] = Math.round(draft.bonuses[i] || 0);
+        params["11"] = Math.round(draft.bonuses[13] || 0); // Prayer
+        if (wearPos === 13) {
+            params["12"] = Math.round(draft.bonuses[11] || 0); // Ammo ranged strength
+            delete params["189"];
+        } else {
+            params["189"] = Math.round(draft.bonuses[11] || 0); // Gear ranged strength
+            delete params["12"];
+        }
+        params["299"] = Math.round((draft.bonuses[12] || 0) * 10); // Magic damage tenths of %
+    }
+    if (draft.equipmentType === "WEAPON") {
+        params["14"] = Math.max(1, Math.min(20, Math.round(draft.attackSpeed || 4)));
+        params["13"] = Math.max(1, Math.min(20, Math.round(draft.attackRange || 1)));
+    }
+
+    const fields: Record<string, unknown> = {
+        name,
+        examine: draft.examine,
+        isMembers: draft.isMembers,
+        model: invModel,
+        maleModel: resolveSlotModelId(draft.maleModel, importedIds),
+        maleModel1: resolveSlotModelId(draft.maleModel1, importedIds),
+        maleModel2: resolveSlotModelId(draft.maleModel2, importedIds),
+        femaleModel: resolveSlotModelId(draft.femaleModel, importedIds),
+        femaleModel1: resolveSlotModelId(draft.femaleModel1, importedIds),
+        femaleModel2: resolveSlotModelId(draft.femaleModel2, importedIds),
+        maleHeadModel: resolveSlotModelId(draft.maleHeadModel, importedIds),
+        femaleHeadModel: resolveSlotModelId(draft.femaleHeadModel, importedIds),
+        resizeX: Math.round(draft.resizeX || 128),
+        resizeY: Math.round(draft.resizeY || 128),
+        resizeZ: Math.round(draft.resizeZ || 128),
+        ambient: Math.round(draft.ambient || 0),
+        contrast: Math.round(draft.contrast || 0),
+        zoom2d: Math.max(1, Math.round(draft.zoom2d || 2000)),
+        xan2d: Math.round(draft.xan2d || 0),
+        yan2d: Math.round(draft.yan2d || 0),
+        zan2d: Math.round(draft.zan2d || 0),
+        offsetX2d: Math.round(draft.offsetX2d || 0),
+        offsetY2d: Math.round(draft.offsetY2d || 0),
+        price: Math.max(0, Math.round(draft.value || 0)),
+        weight: Number.isFinite(draft.weight) ? draft.weight : 0,
+        wearPos,
+        wearPos2,
+        stackability: draft.stackable ? 1 : 0,
+        isTradable: draft.tradeable,
+        isUntradable: !draft.tradeable,
+        inventoryActions: draft.inventoryActions.slice(0, 5),
+        groundActions: draft.groundActions.slice(0, 5),
+        recolorFrom: draft.recolorFrom,
+        recolorTo: draft.recolorTo,
+        retextureFrom: draft.retextureFrom,
+        retextureTo: draft.retextureTo,
+        note: -1,
+        noteTemplate: -1,
+        unnotedId: -1,
+        notedId: -1,
+        placeholder: -1,
+        placeholderTemplate: -1,
+    };
+    if (Object.keys(params).length > 0) fields.params = params;
+
+    const gameplay: Record<string, unknown> = {
+        equipmentType: draft.equipmentType,
+        doubleHanded: draft.doubleHanded,
+        stackable: draft.stackable,
+        tradeable: draft.tradeable,
+        dropable: draft.dropable,
+        sellable: draft.sellable,
+        value: Math.max(0, Math.round(draft.value || 0)),
+        highAlch: Math.max(0, Math.round(draft.highAlch || 0)),
+        lowAlch: Math.max(0, Math.round(draft.lowAlch || 0)),
+        attackSpeed: Math.max(1, Math.min(20, Math.round(draft.attackSpeed || 4))),
+        bonuses: draft.bonuses.map((value, index) => (index === 12 ? Number(value) || 0 : Math.round(Number(value) || 0))),
+        requirements: draft.requirements.slice(0, 24).map((value) => Math.max(0, Math.min(126, Math.round(Number(value) || 0)))),
+    };
+    if (draft.weaponInterface) gameplay.weaponInterface = draft.weaponInterface;
+    if (draft.specialFrom > 0 && draft.specialFrom !== draft.id) {
+        gameplay.specialAttack = {
+            from: draft.specialFrom,
+            energy: Math.max(1, Math.min(100, Math.round(draft.specialEnergy || 50))),
+        };
+    }
+
+    return {
+        row: { kind: "item", id: draft.id, baseId: draft.baseId, fields },
+        gameplay,
+    };
+}
+
+/** Builds the `{ row, gameplay }` payload for POST /definitions from an NpcMakerDraft. */
+export function buildNpcSavePayload(
+    draft: NpcMakerDraft,
+    importedIds: ReadonlyMap<string, number>,
+): { row: OverlayRow; gameplay: Record<string, unknown> } {
+    const name = draft.name.trim();
+    if (!name) throw new Error("Give the custom NPC a name");
+    const modelIds = draft.modelIds.map((ref) => resolveSlotModelId(ref, importedIds)).filter((id) => id >= 0);
+    if (!modelIds.length) throw new Error("Add at least one body model for the custom NPC");
+    const chatheadModelIds = draft.chatheadModelIds.map((ref) => resolveSlotModelId(ref, importedIds)).filter((id) => id >= 0);
+
+    const fields: Record<string, unknown> = {
+        name,
+        desc: draft.desc,
+        modelIds,
+        chatheadModelIds,
+        size: Math.max(1, Math.round(draft.size || 1)),
+        widthScale: Math.max(1, Math.round(draft.widthScale || 128)),
+        heightScale: Math.max(1, Math.round(draft.heightScale || 128)),
+        ambient: Math.round(draft.ambient || 0),
+        contrast: Math.round(draft.contrast || 0),
+        actions: draft.actions.slice(0, 5),
+        idleSeqId: Math.round(draft.idleSeqId),
+        walkSeqId: Math.round(draft.walkSeqId),
+        runSeqId: Math.round(draft.runSeqId),
+        turnLeftSeqId: Math.round(draft.turnLeftSeqId),
+        turnRightSeqId: Math.round(draft.turnRightSeqId),
+        combatLevel: Math.max(0, Math.round(draft.combatLevel || 0)),
+        hitpoints: Math.max(1, Math.round(draft.hitpoints || 1)),
+        attackSpeed: Math.max(1, Math.round(draft.attackSpeed || 4)),
+        attackLevel: Math.max(0, Math.round(draft.attackLevel || 0)),
+        strengthLevel: Math.max(0, Math.round(draft.strengthLevel || 0)),
+        defenceLevel: Math.max(0, Math.round(draft.defenceLevel || 0)),
+        rangedLevel: Math.max(0, Math.round(draft.rangedLevel || 0)),
+        magicLevel: Math.max(0, Math.round(draft.magicLevel || 0)),
+        isVisible: draft.isVisible,
+        isClickable: draft.isClickable,
+        isInteractable: draft.isInteractable,
+        isClipped: draft.isClipped,
+        drawMapDot: draft.drawMapDot,
+        isFollower: draft.isFollower,
+        recolorFrom: draft.recolorFrom,
+        recolorTo: draft.recolorTo,
+        retextureFrom: draft.retextureFrom,
+        retextureTo: draft.retextureTo,
+    };
+
+    const gameplay: Record<string, unknown> = {
+        maxHit: Math.max(0, Math.min(10000, Math.round(draft.maxHit || 0))),
+        attackType: draft.attackType,
+        attackSpeed: Math.max(1, Math.min(100, Math.round(draft.attackSpeed || 4))),
+        aggressive: draft.aggressive,
+        poisonous: draft.poisonous,
+        venomous: draft.venomous,
+        immunePoison: draft.immunePoison,
+        immuneVenom: draft.immuneVenom,
+        respawn: Math.max(0, Math.min(10000, Math.round(draft.respawn || 0))),
+        walkRadius: Math.max(0, Math.min(50, Math.round(draft.walkRadius || 0))),
+        huntRange: Math.max(0, Math.min(50, Math.round(draft.huntRange || 0))),
+        attackAnim: Math.round(draft.attackAnim),
+        blockAnim: Math.round(draft.blockAnim),
+        deathAnim: Math.round(draft.deathAnim),
+    };
+
+    return {
+        row: { kind: "npc", id: draft.id, baseId: draft.baseId, fields },
+        gameplay,
+    };
+}
+
+/** Creates a duplicate of an ItemMakerDraft with a fresh custom ID and "(copy)" name suffix. */
+export function duplicateItemDraft(source: ItemMakerDraft, nextId: number): ItemMakerDraft {
+    const baseName = source.name.trim() || `Custom item ${source.id}`;
+    return {
+        ...source,
+        id: nextId,
+        name: baseName.endsWith(" (copy)") ? baseName : `${baseName} (copy)`,
+        inventoryActions: [...source.inventoryActions],
+        groundActions: [...source.groundActions],
+        recolorFrom: [...source.recolorFrom],
+        recolorTo: [...source.recolorTo],
+        retextureFrom: [...source.retextureFrom],
+        retextureTo: [...source.retextureTo],
+        bonuses: [...source.bonuses],
+        requirements: [...source.requirements],
+        effects: cloneWeaponEffects(source.effects),
+        baseParams: { ...source.baseParams },
+    };
+}
+
+/** Creates a duplicate of an NpcMakerDraft with a fresh custom ID and "(copy)" name suffix. */
+export function duplicateNpcDraft(source: NpcMakerDraft, nextId: number): NpcMakerDraft {
+    const baseName = source.name.trim() || `Custom NPC ${source.id}`;
+    return {
+        ...source,
+        id: nextId,
+        name: baseName.endsWith(" (copy)") ? baseName : `${baseName} (copy)`,
+        modelIds: source.modelIds.map((ref) => ({ ...ref })),
+        chatheadModelIds: source.chatheadModelIds.map((ref) => ({ ...ref })),
+        actions: [...source.actions],
+        recolorFrom: [...source.recolorFrom],
+        recolorTo: [...source.recolorTo],
+        retextureFrom: [...source.retextureFrom],
+        retextureTo: [...source.retextureTo],
+    };
+}
+
+/** Canonical record shape in `server/data/definitions/custom-items.json`. */
+export type CustomItemJsonRow = {
+    id: number;
+    baseItemId?: number;
+    objType: Record<string, unknown>;
+    itemDef?: Record<string, unknown>;
+    models?: Record<string, string>;
+    specialAttack?: { from?: number; energy?: number };
+    effects?: WeaponEffect[];
+};
+
+/** Canonical record shape in `server/data/definitions/custom-npcs.json`. */
+export type CustomNpcJsonRow = {
+    id: number;
+    baseNpcId?: number;
+    npcType: Record<string, unknown>;
+    npcDef?: Record<string, unknown>;
+    models?: Record<string, string>;
+};
+
+/** Summary row returned by `GET /item-gameplay` listing regular OSRS items customized in `item-gameplay.json`. */
+export type RegularItemSummary = {
+    id: number;
+    name: string;
+    edited: boolean;
+    effectsCount: number;
+    hasSpecial: boolean;
+};
+
+/** Canonical row shape in `server/data/definitions/item-gameplay.json`. */
+export type RegularItemGameplayRow = {
+    id: number;
+    name?: string;
+    examine?: string;
+    edited?: boolean;
+    equipmentType?: string;
+    weaponInterface?: string;
+    doubleHanded?: boolean;
+    stackable?: boolean;
+    tradeable?: boolean;
+    dropable?: boolean;
+    sellable?: boolean;
+    value?: number;
+    highAlch?: number;
+    lowAlch?: number;
+    weight?: number;
+    attackSpeed?: number;
+    attackRange?: number;
+    bonuses?: number[];
+    requirements?: number[];
+    specialAttack?: { from?: number; energy?: number };
+    effects?: WeaponEffect[];
+};
+
+/**
+ * Hydrates an ItemMakerDraft for editing an existing regular OSRS item (`id < baseCount`).
+ * Uses cache definition for live 3D Drop + Worn previews, live server gameplay for current values,
+ * and overlays any saved `item-gameplay.json` fields (including `effects` and `specialAttack`).
+ */
+export function hydrateRegularItemDraft(
+    id: number,
+    cacheDef: CacheDefinition | null,
+    serverGameplay: ServerItemGameplay | null,
+    gameplayRow: RegularItemGameplayRow | null,
+): ItemMakerDraft {
+    const mergedGameplay: Record<string, unknown> = {
+        ...(serverGameplay ?? {}),
+        ...(gameplayRow?.edited ? gameplayRow : {}),
+        ...(gameplayRow?.specialAttack ? { specialAttack: gameplayRow.specialAttack } : {}),
+    };
+    const draft = hydrateItemDraft(id, cacheDef, serverGameplay, null, mergedGameplay);
+    // Keep the exact OSRS item name (never prefix "Custom ").
+    draft.id = id;
+    draft.baseId = null;
+    draft.baseName = null;
+    draft.name = cacheDef?.name ?? serverGameplay?.name ?? gameplayRow?.name ?? `Item ${id}`;
+    if (gameplayRow?.edited && typeof gameplayRow.examine === "string") draft.examine = gameplayRow.examine;
+    draft.effects = cloneWeaponEffects(gameplayRow?.effects);
+    return draft;
+}
+
+/** Builds the `POST /item-gameplay` payload for overwriting a regular OSRS item in `item-gameplay.json`. */
+export function buildRegularItemGameplayPayload(draft: ItemMakerDraft): {
+    id: number;
+    examine: string;
+    equipmentType: EquipmentSlotKey;
+    weaponInterface: string;
+    doubleHanded: boolean;
+    stackable: boolean;
+    tradeable: boolean;
+    dropable: boolean;
+    sellable: boolean;
+    value: number;
+    highAlch: number;
+    lowAlch: number;
+    weight: number;
+    attackSpeed: number;
+    attackRange: number;
+    bonuses: number[];
+    requirements: number[];
+    specialAttack: { from?: number; energy?: number } | null;
+    effects: WeaponEffect[];
+} {
+    return {
+        id: draft.id,
+        examine: draft.examine,
+        equipmentType: draft.equipmentType,
+        weaponInterface: draft.weaponInterface,
+        doubleHanded: draft.doubleHanded,
+        stackable: draft.stackable,
+        tradeable: draft.tradeable,
+        dropable: draft.dropable,
+        sellable: draft.sellable,
+        value: Math.max(0, Math.round(draft.value || 0)),
+        highAlch: Math.max(0, Math.round(draft.highAlch || 0)),
+        lowAlch: Math.max(0, Math.round(draft.lowAlch || 0)),
+        weight: Number.isFinite(draft.weight) ? draft.weight : 0,
+        attackSpeed: Math.max(1, Math.min(20, Math.round(draft.attackSpeed || 4))),
+        attackRange: Math.max(1, Math.min(20, Math.round(draft.attackRange || 1))),
+        bonuses: draft.bonuses.map((value, index) => (index === 12 ? Number(value) || 0 : Math.round(Number(value) || 0))),
+        requirements: draft.requirements.slice(0, 24).map((value) => Math.max(0, Math.min(126, Math.round(Number(value) || 0)))),
+        specialAttack: draft.specialFrom > 0 && draft.specialFrom !== draft.id
+            ? { from: draft.specialFrom, energy: Math.max(1, Math.min(100, Math.round(draft.specialEnergy || 50))) }
+            : null,
+        effects: cloneWeaponEffects(draft.effects),
+    };
+}
+
+function modelRefWithPathMap(id: unknown, modelPathsById: ReadonlyMap<number, string>): ModelSlotRef | null {
+    if (!Number.isInteger(id) || (id as number) < 0) return null;
+    const numeric = id as number;
+    const libraryPath = modelPathsById.get(numeric);
+    if (libraryPath) return { source: "library", path: libraryPath, name: libraryPath, storedId: numeric };
+    return modelRefFromId(numeric);
+}
+
+/** Hydrates an ItemMakerDraft from an existing `custom-items.json` record + optional cache base item. */
+export function hydrateItemFromCustomRow(
+    row: CustomItemJsonRow,
+    baseDef: CacheDefinition | null,
+    baseGameplay: ServerItemGameplay | null,
+    modelPathsById: ReadonlyMap<number, string>,
+): ItemMakerDraft {
+    const savedOverlay: OverlayRow = {
+        kind: "item",
+        id: row.id,
+        baseId: Number.isInteger(row.baseItemId) ? (row.baseItemId as number) : null,
+        fields: row.objType ?? {},
+    };
+    const savedGameplay: Record<string, unknown> = {
+        ...(row.itemDef ?? {}),
+        ...(row.specialAttack ? { specialAttack: row.specialAttack } : {}),
+    };
+    const draft = hydrateItemDraft(row.id, baseDef, baseGameplay, savedOverlay, savedGameplay);
+    const values = { ...(baseDef?.values ?? {}), ...(row.objType ?? {}) } as Record<string, unknown>;
+    draft.model = modelRefWithPathMap(values.model, modelPathsById);
+    draft.maleModel = modelRefWithPathMap(values.maleModel, modelPathsById);
+    draft.maleModel1 = modelRefWithPathMap(values.maleModel1, modelPathsById);
+    draft.maleModel2 = modelRefWithPathMap(values.maleModel2, modelPathsById);
+    draft.femaleModel = modelRefWithPathMap(values.femaleModel, modelPathsById);
+    draft.femaleModel1 = modelRefWithPathMap(values.femaleModel1, modelPathsById);
+    draft.femaleModel2 = modelRefWithPathMap(values.femaleModel2, modelPathsById);
+    draft.maleHeadModel = modelRefWithPathMap(values.maleHeadModel, modelPathsById);
+    draft.femaleHeadModel = modelRefWithPathMap(values.femaleHeadModel, modelPathsById);
+    draft.effects = cloneWeaponEffects(row.effects);
+    return draft;
+}
+
+/** Hydrates an NpcMakerDraft from an existing `custom-npcs.json` record + optional cache base NPC. */
+export function hydrateNpcFromCustomRow(
+    row: CustomNpcJsonRow,
+    baseDef: CacheDefinition | null,
+    baseGameplay: ServerNpcGameplay | null,
+    modelPathsById: ReadonlyMap<number, string>,
+): NpcMakerDraft {
+    const savedOverlay: OverlayRow = {
+        kind: "npc",
+        id: row.id,
+        baseId: Number.isInteger(row.baseNpcId) ? (row.baseNpcId as number) : null,
+        fields: row.npcType ?? {},
+    };
+    const draft = hydrateNpcDraft(row.id, baseDef, baseGameplay, savedOverlay, row.npcDef ?? null);
+    const values = { ...(baseDef?.values ?? {}), ...(row.npcType ?? {}) } as Record<string, unknown>;
+    const rawModels = Array.isArray(values.modelIds) ? values.modelIds : [];
+    draft.modelIds = rawModels.map((id) => modelRefWithPathMap(id, modelPathsById)).filter((entry): entry is ModelSlotRef => entry !== null);
+    const rawHeads = Array.isArray(values.chatheadModelIds) ? values.chatheadModelIds : [];
+    draft.chatheadModelIds = rawHeads.map((id) => modelRefWithPathMap(id, modelPathsById)).filter((entry): entry is ModelSlotRef => entry !== null);
+    return draft;
+}
+
+/**
+ * Builds the `POST /custom-items` payload strictly targeting `server/data/definitions/custom-items.json`.
+ * Never uses a custom ID (`>= 50000`) as `baseItemId`; passes library `.dat` paths in `slotLibraryPaths`
+ * so the server allocates/reuses `1000000+` model IDs directly in `custom-items.json`'s `models` map.
+ */
+export function buildCustomItemJsonPayload(draft: ItemMakerDraft, baseItemLimit = 50000): {
+    id: number;
+    baseItemId?: number;
+    objType: Record<string, unknown>;
+    itemDef: Record<string, unknown>;
+    specialAttack?: { from?: number; energy?: number };
+    effects?: WeaponEffect[];
+    slotLibraryPaths: Record<string, string>;
+} {
+    const name = draft.name.trim();
+    if (!name) throw new Error("Give the custom item a name");
+    if (!draft.model) throw new Error("Select a Drop / Inventory model for the custom item");
+
+    const wearPos = EQUIPMENT_SLOTS[draft.equipmentType] ?? -1;
+    const wearPos2 = draft.equipmentType === "WEAPON" && draft.doubleHanded ? 5 : -1;
+    const slotLibraryPaths: Record<string, string> = {};
+    const slotValue = (field: string, ref: ModelSlotRef | null): number => {
+        if (!ref) return -1;
+        if (ref.source === "library") {
+            slotLibraryPaths[field] = ref.path;
+            return ref.storedId ?? -1;
+        }
+        return ref.id;
+    };
+
+    const objType: Record<string, unknown> = {
+        name,
+        examine: draft.examine,
+        isMembers: draft.isMembers,
+        model: slotValue("model", draft.model),
+        maleModel: slotValue("maleModel", draft.maleModel),
+        maleModel1: slotValue("maleModel1", draft.maleModel1),
+        maleModel2: slotValue("maleModel2", draft.maleModel2),
+        femaleModel: slotValue("femaleModel", draft.femaleModel),
+        femaleModel1: slotValue("femaleModel1", draft.femaleModel1),
+        femaleModel2: slotValue("femaleModel2", draft.femaleModel2),
+        maleHeadModel: slotValue("maleHeadModel", draft.maleHeadModel),
+        femaleHeadModel: slotValue("femaleHeadModel", draft.femaleHeadModel),
+        resizeX: Math.round(draft.resizeX || 128),
+        resizeY: Math.round(draft.resizeY || 128),
+        resizeZ: Math.round(draft.resizeZ || 128),
+        ambient: Math.round(draft.ambient || 0),
+        contrast: Math.round(draft.contrast || 0),
+        zoom2d: Math.max(1, Math.round(draft.zoom2d || 2000)),
+        xan2d: Math.round(draft.xan2d || 0),
+        yan2d: Math.round(draft.yan2d || 0),
+        zan2d: Math.round(draft.zan2d || 0),
+        offsetX2d: Math.round(draft.offsetX2d || 0),
+        offsetY2d: Math.round(draft.offsetY2d || 0),
+        price: Math.max(0, Math.round(draft.value || 0)),
+        weight: Number.isFinite(draft.weight) ? draft.weight : 0,
+        wearPos,
+        wearPos2,
+        stackability: draft.stackable ? 1 : 0,
+        isTradable: draft.tradeable,
+        inventoryActions: Array.from({ length: 5 }, (_, i) => draft.inventoryActions[i] ?? null),
+        groundActions: Array.from({ length: 5 }, (_, i) => draft.groundActions[i] ?? null),
+        recolorFrom: draft.recolorFrom,
+        recolorTo: draft.recolorTo,
+        retextureFrom: draft.retextureFrom,
+        retextureTo: draft.retextureTo,
+        note: -1,
+        noteTemplate: -1,
+        unnotedId: -1,
+        notedId: -1,
+        placeholder: -1,
+        placeholderTemplate: -1,
+    };
+
+    const itemDef: Record<string, unknown> = {
+        equipmentType: draft.equipmentType,
+        doubleHanded: draft.doubleHanded,
+        stackable: draft.stackable,
+        tradeable: draft.tradeable,
+        dropable: draft.dropable,
+        sellable: draft.sellable,
+        value: Math.max(0, Math.round(draft.value || 0)),
+        highAlch: Math.max(0, Math.round(draft.highAlch || 0)),
+        lowAlch: Math.max(0, Math.round(draft.lowAlch || 0)),
+        attackSpeed: Math.max(1, Math.min(20, Math.round(draft.attackSpeed || 4))),
+        attackRange: Math.max(1, Math.min(20, Math.round(draft.attackRange || 1))),
+        bonuses: draft.bonuses.map((value, index) => (index === 12 ? Number(value) || 0 : Math.round(Number(value) || 0))),
+        requirements: draft.requirements.slice(0, 24).map((value) => Math.max(0, Math.min(126, Math.round(Number(value) || 0)))),
+    };
+    if (draft.weaponInterface) itemDef.weaponInterface = draft.weaponInterface;
+
+    const validBase = draft.baseId !== null && Number.isInteger(draft.baseId) && draft.baseId >= 0 && draft.baseId < baseItemLimit;
+    return {
+        id: draft.id,
+        ...(validBase ? { baseItemId: draft.baseId! } : {}),
+        objType,
+        itemDef,
+        ...(draft.specialFrom > 0 && draft.specialFrom !== draft.id ? {
+            specialAttack: {
+                from: draft.specialFrom,
+                energy: Math.max(1, Math.min(100, Math.round(draft.specialEnergy || 50))),
+            },
+        } : {}),
+        ...(draft.effects.length > 0 ? { effects: cloneWeaponEffects(draft.effects) } : {}),
+        slotLibraryPaths,
+    };
+}
+
+/**
+ * Builds the `POST /custom-npcs` payload strictly targeting `server/data/definitions/custom-npcs.json`.
+ */
+export function buildCustomNpcJsonPayload(draft: NpcMakerDraft, baseNpcLimit = 50000): {
+    id: number;
+    baseNpcId?: number;
+    npcType: Record<string, unknown>;
+    npcDef: Record<string, unknown>;
+    modelLibraryPaths: Array<string | null>;
+    chatheadLibraryPaths: Array<string | null>;
+} {
+    const name = draft.name.trim();
+    if (!name) throw new Error("Give the custom NPC a name");
+    if (!draft.modelIds.length) throw new Error("Add at least one body model for the custom NPC");
+
+    const modelLibraryPaths: Array<string | null> = [];
+    const modelIds: number[] = [];
+    for (const ref of draft.modelIds) {
+        if (ref.source === "library") {
+            modelLibraryPaths.push(ref.path);
+            modelIds.push(ref.storedId ?? -1);
+        } else {
+            modelLibraryPaths.push(null);
+            modelIds.push(ref.id);
+        }
+    }
+
+    const chatheadLibraryPaths: Array<string | null> = [];
+    const chatheadModelIds: number[] = [];
+    for (const ref of draft.chatheadModelIds) {
+        if (ref.source === "library") {
+            chatheadLibraryPaths.push(ref.path);
+            chatheadModelIds.push(ref.storedId ?? -1);
+        } else {
+            chatheadLibraryPaths.push(null);
+            chatheadModelIds.push(ref.id);
+        }
+    }
+
+    const npcType: Record<string, unknown> = {
+        name,
+        desc: draft.desc,
+        modelIds,
+        chatheadModelIds,
+        size: Math.max(1, Math.round(draft.size || 1)),
+        widthScale: Math.max(1, Math.round(draft.widthScale || 128)),
+        heightScale: Math.max(1, Math.round(draft.heightScale || 128)),
+        ambient: Math.round(draft.ambient || 0),
+        contrast: Math.round(draft.contrast || 0),
+        actions: draft.actions.slice(0, 5),
+        idleSeqId: Math.round(draft.idleSeqId),
+        walkSeqId: Math.round(draft.walkSeqId),
+        runSeqId: Math.round(draft.runSeqId),
+        turnLeftSeqId: Math.round(draft.turnLeftSeqId),
+        turnRightSeqId: Math.round(draft.turnRightSeqId),
+        combatLevel: Math.max(0, Math.round(draft.combatLevel || 0)),
+        hitpoints: Math.max(1, Math.round(draft.hitpoints || 1)),
+        attackSpeed: Math.max(1, Math.round(draft.attackSpeed || 4)),
+        attackLevel: Math.max(0, Math.round(draft.attackLevel || 0)),
+        strengthLevel: Math.max(0, Math.round(draft.strengthLevel || 0)),
+        defenceLevel: Math.max(0, Math.round(draft.defenceLevel || 0)),
+        rangedLevel: Math.max(0, Math.round(draft.rangedLevel || 0)),
+        magicLevel: Math.max(0, Math.round(draft.magicLevel || 0)),
+        isVisible: draft.isVisible,
+        isClickable: draft.isClickable,
+        isInteractable: draft.isInteractable,
+        isClipped: draft.isClipped,
+        drawMapDot: draft.drawMapDot,
+        isFollower: draft.isFollower,
+        recolorFrom: draft.recolorFrom,
+        recolorTo: draft.recolorTo,
+        retextureFrom: draft.retextureFrom,
+        retextureTo: draft.retextureTo,
+    };
+
+    const npcDef: Record<string, unknown> = {
+        maxHit: Math.max(0, Math.min(10000, Math.round(draft.maxHit || 0))),
+        attackType: draft.attackType,
+        attackSpeed: Math.max(1, Math.min(100, Math.round(draft.attackSpeed || 4))),
+        aggressive: draft.aggressive,
+        poisonous: draft.poisonous,
+        venomous: draft.venomous,
+        immunePoison: draft.immunePoison,
+        immuneVenom: draft.immuneVenom,
+        respawn: Math.max(0, Math.min(10000, Math.round(draft.respawn || 0))),
+        walkRadius: Math.max(0, Math.min(50, Math.round(draft.walkRadius || 0))),
+        huntRange: Math.max(0, Math.min(50, Math.round(draft.huntRange || 0))),
+        attackAnim: Math.round(draft.attackAnim),
+        blockAnim: Math.round(draft.blockAnim),
+        deathAnim: Math.round(draft.deathAnim),
+    };
+
+    const validBase = draft.baseId !== null && Number.isInteger(draft.baseId) && draft.baseId >= 0 && draft.baseId < baseNpcLimit;
+    return {
+        id: draft.id,
+        ...(validBase ? { baseNpcId: draft.baseId! } : {}),
+        npcType,
+        npcDef,
+        modelLibraryPaths,
+        chatheadLibraryPaths,
+    };
+}

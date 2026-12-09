@@ -48,6 +48,8 @@ function write(root, document) {
   return document;
 }
 
+const ACTION_LIST_FIELDS = new Set(["actions", "inventoryActions", "groundActions"]);
+
 function read(root) {
   const file = documentPath(root);
   if (!fs.existsSync(file)) return empty();
@@ -55,7 +57,11 @@ function read(root) {
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.rows)) {
     throw new Error(`${DOCUMENT} is not { version, rows }`);
   }
-  return { ...parsed, assets: Array.isArray(parsed.assets) ? parsed.assets : [] };
+  const out = { ...parsed, assets: Array.isArray(parsed.assets) ? parsed.assets : [] };
+  if (parsed.gameplay && typeof parsed.gameplay === "object" && !Array.isArray(parsed.gameplay)) {
+    out.gameplay = parsed.gameplay;
+  }
+  return out;
 }
 
 /** The cache definition a row's base pairs come from, per kind. */
@@ -112,7 +118,7 @@ function auditRow(core, row, seen, known = new Set()) {
       continue;
     }
     const matches = (type, value) => {
-      if (type.endsWith("[]")) return Array.isArray(value) && value.every(entry => entry === null && name === "actions" || matches(type.slice(0, -2), entry));
+      if (type.endsWith("[]")) return Array.isArray(value) && value.every(entry => entry === null && ACTION_LIST_FIELDS.has(name) || matches(type.slice(0, -2), entry));
       if (type === "int") return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
       if (type === "number") return Number.isFinite(value);
       if (type === "map") return value && typeof value === "object" && !Array.isArray(value) && Object.entries(value).every(([key, entry]) => /^\d+$/.test(key) && Number(key) <= 0xffffff && (typeof entry === "string" || Number.isInteger(entry)));
@@ -123,7 +129,7 @@ function auditRow(core, row, seen, known = new Set()) {
       continue;
     }
     if (["size", "sizeX", "sizeY", "modelSizeX", "modelSizeY", "modelSizeHeight", "widthScale", "heightScale"].includes(name) && value < 1) problems.push(`${kind} ${row.id}: ${name} must be positive`);
-    if (name === "actions" && value.length > 5) problems.push(`${kind} ${row.id}: at most five actions are supported`);
+    if (ACTION_LIST_FIELDS.has(name) && value.length > 5) problems.push(`${kind} ${row.id}: at most five actions are supported`);
     const targets = meta.type === "map" ? Object.keys(value).map(Number) : (Array.isArray(value) ? value.flat(Infinity) : [value]);
     if (meta.ref) for (const target of targets.filter(entry => Number.isInteger(entry) && entry !== -1)) {
       const state = known.has(`${meta.ref}:${target}`) ? "known" : Inspect.resolveId(core, meta.ref, target);
@@ -150,7 +156,131 @@ function check(core, document) {
     if (bytes.length > TRANSPORT_BUDGET) problems.push(`definitions exceed the transport budget (${bytes.length} > ${TRANSPORT_BUDGET} bytes compressed)`);
   }
   for (const row of document.rows) problems.push(...pairProblems(core, row));
+  for (const [key, data] of Object.entries(document.gameplay ?? {})) {
+    const [kind, rawId] = key.split(":");
+    const id = Number(rawId);
+    if (!known.has(key)) problems.push(`gameplay ${key}: no matching overlay row`);
+    else problems.push(...gameplayProblems(core, kind, id, data));
+  }
   return { ok: problems.length === 0, problems };
+}
+
+const ITEM_GAMEPLAY_BOOLS = new Set(["doubleHanded", "stackable", "tradeable", "dropable", "sellable"]);
+const ITEM_GAMEPLAY_INTS = {
+  value: [0, 2147483647], highAlch: [0, 2147483647], lowAlch: [0, 2147483647], attackSpeed: [1, 20],
+};
+const NPC_GAMEPLAY_BOOLS = new Set(["aggressive", "poisonous", "venomous", "immunePoison", "immuneVenom"]);
+const NPC_GAMEPLAY_INTS = {
+  maxHit: [0, 10000], attackSpeed: [1, 100], walkRadius: [0, 50], huntRange: [0, 50],
+  respawn: [0, 10000], attackAnim: [-1, 65534], blockAnim: [-1, 65534], deathAnim: [-1, 65534],
+};
+
+function gameplayProblems(core, kind, id, data) {
+  const problems = [];
+  if (!data || typeof data !== "object" || Array.isArray(data)) return [`${kind} ${id}: gameplay must be an object`];
+  if (kind === "item") {
+    for (const [key, value] of Object.entries(data)) {
+      if (key === "equipmentType") {
+        if (typeof value !== "string" || (core?.EquipmentType && !core.EquipmentType[value])) problems.push(`item ${id}: invalid equipmentType ${String(value)}`);
+      } else if (key === "weaponInterface") {
+        if (value !== "" && (typeof value !== "string" || (core?.WeaponInterfaces && !core.WeaponInterfaces[value]))) problems.push(`item ${id}: invalid weaponInterface ${String(value)}`);
+      } else if (ITEM_GAMEPLAY_BOOLS.has(key)) {
+        if (typeof value !== "boolean") problems.push(`item ${id}: ${key} must be boolean`);
+      } else if (ITEM_GAMEPLAY_INTS[key]) {
+        const [min, max] = ITEM_GAMEPLAY_INTS[key];
+        if (!Number.isInteger(value) || value < min || value > max) problems.push(`item ${id}: ${key} must be an integer ${min}..${max}`);
+      } else if (key === "bonuses") {
+        if (!Array.isArray(value) || value.length !== 14 || value.some((n, index) => !Number.isFinite(n) || Math.abs(n) > 10000 || (index !== 12 && !Number.isInteger(n)))) {
+          problems.push(`item ${id}: bonuses must be 14 valid numbers`);
+        }
+      } else if (key === "requirements") {
+        if (!Array.isArray(value) || (value.length !== 23 && value.length !== 24) || value.some((n) => !Number.isInteger(n) || n < 0 || n > 126)) {
+          problems.push(`item ${id}: requirements must be 23 or 24 integers (0..126)`);
+        }
+      } else if (key === "specialAttack") {
+        const valid = value && typeof value === "object" && !Array.isArray(value)
+          && Object.keys(value).every((sub) => sub === "from" || sub === "energy")
+          && (value.from !== undefined || value.energy !== undefined)
+          && (value.from === undefined || (Number.isInteger(value.from) && value.from > 0 && value.from !== id))
+          && (value.energy === undefined || (Number.isInteger(value.energy) && value.energy >= 1 && value.energy <= 100));
+        if (!valid) problems.push(`item ${id}: invalid specialAttack`);
+      } else {
+        problems.push(`item ${id}: unknown gameplay field "${key}"`);
+      }
+    }
+  } else if (kind === "npc") {
+    for (const [key, value] of Object.entries(data)) {
+      if (key === "attackType") {
+        if (typeof value !== "string" || !["MELEE", "RANGED", "MAGIC", "melee", "ranged", "magic"].includes(value)) {
+          problems.push(`npc ${id}: attackType must be MELEE, RANGED or MAGIC`);
+        }
+      } else if (NPC_GAMEPLAY_BOOLS.has(key)) {
+        if (typeof value !== "boolean") problems.push(`npc ${id}: ${key} must be boolean`);
+      } else if (NPC_GAMEPLAY_INTS[key]) {
+        const [min, max] = NPC_GAMEPLAY_INTS[key];
+        if (!Number.isInteger(value) || value < min || value > max) problems.push(`npc ${id}: ${key} must be an integer ${min}..${max}`);
+      } else {
+        problems.push(`npc ${id}: unknown gameplay field "${key}"`);
+      }
+    }
+  } else {
+    problems.push(`${kind} ${id}: gameplay overrides are only supported for item and npc`);
+  }
+  return problems;
+}
+
+/**
+ * Applies server-side base-item inheritance and authored gameplay overrides for overlay definitions.
+ * Runs at startup after ItemDefinitionLoader and NpcDefinitionLoader have populated base definitions.
+ */
+function applyGameplay(core, root) {
+  const document = read(root);
+  const gameplay = document.gameplay ?? {};
+  let applied = 0;
+  for (const row of document.rows) {
+    if (!core.CacheDefinitions.hasCustomDefinition?.(row.kind, row.id)) continue;
+    const key = `${row.kind}:${row.id}`;
+    const extra = gameplay[key];
+    if (row.kind === "item" && core.ItemDefinition?.registerCustom) {
+      const props = {};
+      const cached = core.CacheDefinitions.getItem(row.id);
+      const paramBonuses = core.ItemDefinition.bonusesFromParams?.(cached?.params);
+      if (paramBonuses) props.bonuses = paramBonuses;
+      if (extra && typeof extra === "object") {
+        for (const [field, value] of Object.entries(extra)) {
+          if (field === "specialAttack") continue;
+          if (field === "equipmentType") {
+            if (core.EquipmentType?.[value]) props.equipmentType = core.EquipmentType[value];
+          } else if (field === "weaponInterface") {
+            if (value && core.WeaponInterfaces?.[value]) props.weaponInterface = core.WeaponInterfaces[value];
+          } else {
+            props[field] = value;
+          }
+        }
+      }
+      if (row.baseId !== null || Object.keys(props).length > 0) {
+        core.ItemDefinition.registerCustom(row.id, row.baseId ?? -1, props);
+        applied++;
+      }
+      if (extra?.specialAttack && core.CombatSpecial?.setItemSpecial) {
+        core.CombatSpecial.setItemSpecial(row.id, { from: extra.specialAttack.from, drainAmount: extra.specialAttack.energy });
+      }
+    } else if (row.kind === "npc" && extra && typeof extra === "object" && core.NpcDefinition?.forId) {
+      const def = core.NpcDefinition.forId(row.id);
+      if (!def) continue;
+      if (core.NpcDefinitionLoader?.applyCustomCombat && (extra.maxHit !== undefined || extra.attackType !== undefined)) {
+        core.NpcDefinitionLoader.applyCustomCombat(row.id, def, {
+          maxHit: extra.maxHit,
+          attackType: typeof extra.attackType === "string" ? extra.attackType.toLowerCase() : undefined,
+        });
+      }
+      for (const field of ["attackSpeed", "aggressive", "poisonous", "venomous", "immunePoison", "immuneVenom", "attackAnim", "blockAnim", "deathAnim", "walkRadius", "huntRange", "respawn"]) {
+        if (extra[field] !== undefined) def[field] = extra[field];
+      }
+      applied++;
+    }
+  }
+  return applied;
 }
 
 /** The recolour/retexture pair and loc model-group problems of one row. */
@@ -232,7 +362,7 @@ function snapshot(root) {
 }
 
 /** Replaces or appends one row. The caller's revision must match, so two editors cannot interleave. */
-function upsert(root, { row, revision: expected }) {
+function upsert(root, { row, gameplay, revision: expected }) {
   const document = read(root);
   if (expected && expected !== revision(document)) {
     throw Object.assign(new Error("The document changed since it was loaded; reload before saving"), { status: 409 });
@@ -243,7 +373,37 @@ function upsert(root, { row, revision: expected }) {
   const rows = document.rows.filter((entry) => !(entry.kind === row.kind && entry.id === row.id));
   rows.push({ kind: row.kind, id: row.id, baseId: row.baseId, fields: row.fields ?? {} });
   rows.sort((left, right) => left.kind.localeCompare(right.kind) || left.id - right.id);
-  return { ...document, rows };
+  const next = { ...document, rows };
+  if (gameplay !== undefined) {
+    const map = { ...(document.gameplay ?? {}) };
+    const key = `${row.kind}:${row.id}`;
+    if (gameplay && typeof gameplay === "object" && !Array.isArray(gameplay) && Object.keys(gameplay).length > 0) {
+      map[key] = gameplay;
+    } else {
+      delete map[key];
+    }
+    if (Object.keys(map).length > 0) next.gameplay = map;
+    else delete next.gameplay;
+  }
+  return next;
+}
+
+/** Removes one authored overlay row (and its gameplay entry, if any). */
+function removeRow(root, { kind, id, revision: expected }) {
+  const document = read(root);
+  if (expected && expected !== revision(document)) {
+    throw Object.assign(new Error("The document changed since it was loaded; reload before saving"), { status: 409 });
+  }
+  if (!kind || !Number.isInteger(id)) throw Object.assign(new Error("Missing kind or id"), { status: 400 });
+  const rows = document.rows.filter((entry) => !(entry.kind === kind && entry.id === id));
+  const next = { ...document, rows };
+  if (document.gameplay) {
+    const map = { ...document.gameplay };
+    delete map[`${kind}:${id}`];
+    if (Object.keys(map).length > 0) next.gameplay = map;
+    else delete next.gameplay;
+  }
+  return next;
 }
 
 // `upsert` validates shape only; the cache-dependent checks need the core and run in `save`.
@@ -259,7 +419,7 @@ function auditRowCore(_core, row) {
 
 /** Shape first, then the cache-dependent audit, then an atomic replace. */
 function save(core, root, payload) {
-  const next = upsert(root, payload);
+  const next = payload?.remove ? removeRow(root, { ...payload.remove, revision: payload.revision }) : upsert(root, payload);
   const verdict = check(core, next);
   if (!verdict.ok) throw Object.assign(new Error(verdict.problems.join("; ")), { status: 400 });
   const file = documentPath(root);
@@ -274,4 +434,4 @@ function save(core, root, payload) {
   return snapshot(root);
 }
 
-module.exports = { DOCUMENT, OVERLAY_ID_START, documentPath, read, write, snapshot, check, audit, apply, upsert, save, revision };
+module.exports = { DOCUMENT, OVERLAY_ID_START, documentPath, read, write, snapshot, check, audit, apply, applyGameplay, upsert, removeRow, save, revision };

@@ -60,7 +60,7 @@ export class ItemDefinition {
         definition.requirements = [...(base.requirements ?? new Array(23).fill(0))];
         for (const key of ["equipmentType", "weaponInterface", "doubleHanded", "stackable",
             "tradeable", "dropable", "sellable", "value", "grandExchangeValue", "grandExchangeSellValue", "guidePrice",
-            "highAlch", "lowAlch", "dropValue",
+            "highAlch", "lowAlch", "dropValue", "attackSpeed", "attackRange",
             "bloodMoneyValue", "blockAnim", "standAnim", "walkAnim", "runAnim", "standTurnAnim",
             "turn180Anim", "turn90CWAnim", "turn90CCWAnim", "attackAnim", "equipSound", "bonuses",
             "requirements", "combatRequirement"]) {

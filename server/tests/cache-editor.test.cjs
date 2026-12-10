@@ -304,7 +304,7 @@ test("the read-only content endpoints serve what the MCP tools serve", () => {
   assert.equal(Catalog.name, "CacheEditorCatalog");
   const api = { core, registerContentEndpoint: (name, handler) => endpoints.set(name, handler), onServerStartup: () => {}, onPlayerLogin: () => {} };
   Catalog.register(api);
-  assert.deepEqual([...endpoints.keys()].sort(), ["cache-assets", "cache-custom-models", "cache-editor-tools", "cache-fields", "cache-gameplay", "cache-inspect", "cache-kinds", "cache-search", "cache-special-weapons", "cache-used-by", "custom-npcs"]);
+  assert.deepEqual([...endpoints.keys()].sort(), ["cache-assets", "cache-custom-models", "cache-editor-tools", "cache-fields", "cache-gameplay", "cache-inspect", "cache-kinds", "cache-npc-drops", "cache-search", "cache-shop-lookup", "cache-shops", "cache-special-weapons", "cache-used-by", "custom-npcs"]);
 
   const kinds = endpoints.get("cache-kinds")(new URLSearchParams(), []);
   assert.ok(kinds.kinds.some((entry) => entry.kind === "loc" && entry.count > 1000));
@@ -909,6 +909,8 @@ test("WorldAdmin shortcuts expose NPC Maker and Item Maker, and cache-gameplay r
   assert.deepEqual(event.tools.map((t) => ({ id: t.id, mode: t.params.mode })), [
     { id: "npc-maker", mode: "npc-maker" },
     { id: "item-maker", mode: "item-maker" },
+    { id: "shop-editor", mode: "shop-editor" },
+    { id: "drop-editor", mode: "drop-editor" },
   ]);
 
   const fullCore = { ...core, ItemDefinition, NpcDefinition, EquipmentType, WeaponInterfaces, CombatSpecial, CombatType };
@@ -1253,8 +1255,381 @@ test("custom-items and custom-npcs routes strictly write custom-items.json and c
 
     const badRegular = await call("/item-gameplay", { item: { id: 50008, bonuses: new Array(14).fill(0) } });
     assert.equal(badRegular.status, 400);
+
+    // 5. Edit a regular OSRS NPC strictly in npc-combat-defs.json (preserving untouched fields & applying live).
+    const initialNpcDefs = {
+      $comment: "Test npc-combat-defs",
+      npcs: {
+        "655": { name: "Goblin", anims: { attack: 6185, block: 6183, death: 6182 }, sounds: { death: 512 }, blockWalk: "none" },
+      },
+      refs: { npcs: [[100, 1312, 1313, 1314]] },
+      defaults: { humanoid: { attack: 422, block: 424, death: 836 } },
+    };
+    fs.writeFileSync(path.join(root, "data/definitions/npc-combat-defs.json"), JSON.stringify(initialNpcDefs, null, 2));
+    const beforeRegularNpc = await call("/npc-gameplay?id=655");
+    assert.equal(beforeRegularNpc.status, 200);
+    assert.equal(beforeRegularNpc.body.id, 655);
+    assert.equal(beforeRegularNpc.body.edited, false);
+    assert.ok(beforeRegularNpc.body.live && beforeRegularNpc.body.live.id === 655);
+
+    const savedRegularNpc = await call("/npc-gameplay", {
+      npc: {
+        id: 655,
+        examine: "A battle-hardened goblin boss.",
+        combatLevel: 42,
+        hitpoints: 75,
+        maxHit: 9,
+        attackSpeed: 3,
+        attackType: "RANGED",
+        attackLevel: 30,
+        strengthLevel: 35,
+        defenceLevel: 25,
+        rangedLevel: 40,
+        magicLevel: 10,
+        attackBonusRanged: 22,
+        defenceStab: 15,
+        aggressive: true,
+        attackable: true,
+        poisonous: true,
+        immunePoison: true,
+        slayerLevel: 5,
+        respawn: 12,
+        walkRadius: 4,
+        huntRange: 6,
+        attackRange: 7,
+        anims: { attack: 426, block: 425, death: 836 },
+      },
+    });
+    assert.equal(savedRegularNpc.status, 200);
+    assert.equal(savedRegularNpc.body.saved.edited, true);
+    assert.equal(savedRegularNpc.body.saved.blockWalk, "none", "preserves untouched blockWalk");
+    assert.deepEqual(savedRegularNpc.body.saved.sounds, { death: 512 }, "preserves untouched sounds");
+    assert.equal(savedRegularNpc.body.saved.hitpoints, 75);
+    assert.equal(savedRegularNpc.body.saved.maxHit, 9);
+    assert.equal(savedRegularNpc.body.saved.anims.attack, 426);
+    assert.equal(savedRegularNpc.body.edited.length, 1);
+    assert.equal(savedRegularNpc.body.edited[0].id, 655);
+    assert.equal(savedRegularNpc.body.appliedLive, true);
+
+    // Live NpcDefinition updated immediately in memory.
+    const liveGoblin = NpcDefinition.forId(655);
+    assert.equal(liveGoblin.getCombatLevel(), 42);
+    assert.equal(liveGoblin.getHitpoints(), 75);
+    assert.equal(liveGoblin.getMaxHit(), 9);
+    assert.equal(liveGoblin.getAttackSpeed(), 3);
+    assert.equal(liveGoblin.getAttackType(), CombatType.RANGED);
+    assert.equal(liveGoblin.isAggressive(), true);
+    assert.equal(liveGoblin.isPoisonous(), true);
+    assert.equal(liveGoblin.isPoisonImmune(), true);
+    assert.equal(liveGoblin.getAttackAnim(), 426);
+    assert.equal(liveGoblin.getDefenceAnim(), 425);
+    assert.equal(liveGoblin.getDeathAnim(), 836);
+    assert.equal(liveGoblin.getStats()[9], 22, "applies ranged attack bonus");
+    assert.equal(liveGoblin.getStats()[10], 15, "applies stab defence bonus");
+
+    // Re-reading file preserves refs & defaults intact.
+    const persistedNpcDoc = JSON.parse(fs.readFileSync(path.join(root, "data/definitions/npc-combat-defs.json"), "utf8"));
+    assert.deepEqual(persistedNpcDoc.refs.npcs, [[100, 1312, 1313, 1314]]);
+    assert.equal(persistedNpcDoc.defaults.humanoid.attack, 422);
+
+    // Rejects custom NPC IDs (>= baseCount) cleanly on /npc-gameplay.
+    const badRegularNpc = await call("/npc-gameplay", { npc: { id: 50010, hitpoints: 50 } });
+    assert.equal(badRegularNpc.status, 400);
   } finally {
+    NpcDefinition.invalidateCache(655);
     CacheDefinitions.registerCustomDefinitions([], "custom-npcs");
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("shop editor authoring routes read, validate, save, reorder, and delete both custom-shops.json and shops.json", async () => {
+  const http = require("node:http");
+  const { ItemDefinition } = require("../dist/game/definition/ItemDefinition");
+  const { createAuthoring } = require("../plugins/tools/cache-editor/Authoring.CacheEditor.plugin.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cache-editor-shops-"));
+  const defsDir = path.join(root, "data", "definitions");
+  fs.mkdirSync(defsDir, { recursive: true });
+  fs.writeFileSync(path.join(defsDir, "custom-shops.json"), JSON.stringify([
+    { id: 13, name: "PK Weapon Shop", icon: 13652, currency: "BLOOD_MONEY", requiresPresets: true, originalStock: [{ id: 4151, amount: 2000000000 }], prices: { "4151": 5000 } },
+    { id: 14, name: "PK Armor Shop", icon: 4716, currency: "BLOOD_MONEY", originalStock: [{ id: 1127, amount: 2000000000 }] },
+  ], null, 2));
+  fs.writeFileSync(path.join(defsDir, "shops.json"), JSON.stringify([
+    { id: 1028, name: "Aubury's Rune Shop.", currency: "COINS", generalStore: false, sellsAt: 1000, buysAt: 600, changePer: 1, originalStock: [{ id: 556, amount: 5000, restockTicks: 10 }], npcInteractions: [{ npcIds: [11434], optionSlot: 3 }] },
+  ], null, 2));
+
+  const savedEvents = [];
+  const fullCore = { ...core, ItemDefinition, NpcDefinition };
+  const authoring = createAuthoring(fullCore, root, {
+    emitCustomEvent: (name, payload) => savedEvents.push({ name, payload }),
+  });
+  const server = http.createServer(authoring.handle);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const origin = `http://localhost:${process.env.PORT || 3000}`;
+
+  const call = async (route, body) => {
+    const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { Origin: origin, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+
+  try {
+    // 1. Snapshot returns both scopes and currency catalog.
+    const snap = await call("/shops");
+    assert.equal(snap.status, 200);
+    assert.equal(snap.body.custom.shops.length, 2);
+    assert.equal(snap.body.regular.shops.length, 1);
+    assert.ok(snap.body.currencies.some((c) => c.key === "COINS" && c.itemId === 995));
+    assert.ok(snap.body.currencies.some((c) => c.key === "BLOOD_MONEY" && c.itemId === 13307));
+
+    // 2. Batch lookup hydrates item names/values and NPC names/actions.
+    const lookup = await call("/shop-lookup?items=4151,556&npcs=11434");
+    assert.equal(lookup.status, 200);
+    assert.equal(lookup.body.items[4151].name, "Abyssal whip");
+    assert.ok(lookup.body.items[4151].value > 0);
+    assert.equal(lookup.body.items[556].name, "Air rune");
+    assert.equal(lookup.body.npcs[11434].exists, true);
+
+    // 3. Add a new custom shop with custom prices stored in `prices` map.
+    const addCustom = await call("/shops", {
+      scope: "custom",
+      revision: snap.body.custom.revision,
+      shop: {
+        id: 29,
+        name: "Boss Gear Emporium",
+        icon: 4151,
+        currency: "BLOOD_MONEY",
+        originalStock: [
+          { id: 4151, amount: 2000000000, price: 8500 },
+          { id: 11802, amount: 2000000000, price: 25000 },
+        ],
+        npcInteractions: [{ npcIds: [11434], optionSlot: 3 }],
+      },
+    });
+    assert.equal(addCustom.status, 200);
+    assert.equal(addCustom.body.shops.length, 3);
+    assert.deepEqual(addCustom.body.saved.prices, { "4151": 8500, "11802": 25000 });
+    assert.equal(addCustom.body.saved.originalStock[0].price, undefined, "custom shops normalize per-item price into prices map");
+    assert.equal(savedEvents.at(-1).name, "cache-editor:shops-saved");
+
+    // 4. Reorder custom shops cleanly.
+    const reordered = await call("/shops", {
+      scope: "custom",
+      revision: addCustom.body.revision,
+      order: [29, 13, 14],
+    });
+    assert.equal(reordered.status, 200);
+    assert.deepEqual(reordered.body.shops.map((s) => s.id), [29, 13, 14]);
+
+    // 5. Reject stale revision (409) and cross-file ID collision (409).
+    const stale = await call("/shops", {
+      scope: "custom",
+      revision: snap.body.custom.revision,
+      removeId: 29,
+    });
+    assert.equal(stale.status, 409);
+
+    const collide = await call("/shops", {
+      scope: "custom",
+      revision: reordered.body.revision,
+      shop: { id: 1028, name: "Collision Shop", originalStock: [] },
+    });
+    assert.equal(collide.status, 409);
+
+    // 6. Edit regular shop in shops.json and preserve compact one-line-per-row formatting.
+    const editRegular = await call("/shops", {
+      scope: "regular",
+      revision: snap.body.regular.revision,
+      previousId: 1028,
+      shop: {
+        id: 1028,
+        name: "Aubury's Rune Shop.",
+        currency: "COINS",
+        generalStore: false,
+        sellsAt: 1000,
+        buysAt: 650,
+        changePer: 2,
+        originalStock: [
+          { id: 556, amount: 5000, restockTicks: 10 },
+          { id: 565, amount: 250, restockTicks: 30, price: 450 },
+        ],
+        npcInteractions: [{ npcIds: [11434, 11435], optionSlot: 3 }],
+      },
+    });
+    assert.equal(editRegular.status, 200);
+    assert.equal(editRegular.body.saved.buysAt, 650);
+    assert.equal(editRegular.body.saved.originalStock[1].price, 450);
+    const rawShopsText = fs.readFileSync(path.join(defsDir, "shops.json"), "utf8");
+    assert.equal(rawShopsText.trim().split("\n").length, 3, "writes compact one-line-per-shop JSON array");
+
+    // 7. Delete custom shop #29.
+    const deleted = await call("/shops", {
+      scope: "custom",
+      revision: reordered.body.revision,
+      removeId: 29,
+    });
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(deleted.body.shops.map((s) => s.id), [13, 14]);
+  } finally {
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("NPC drop editor authoring routes save, detach, and reset custom and regular NPC drops strictly in npc-drops-custom.json", async () => {
+  const http = require("node:http");
+  const { ItemDefinition } = require("../dist/game/definition/ItemDefinition");
+  const { createAuthoring } = require("../plugins/tools/cache-editor/Authoring.CacheEditor.plugin.js");
+  const NpcDrops = require("../plugins/npcs/NpcDrops.plugin.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cache-editor-drops-"));
+  const defsDir = path.join(root, "data", "definitions");
+  fs.mkdirSync(defsDir, { recursive: true });
+
+  const dumpSnapshot = {
+    tables: {
+      goblin: {
+        table_id: "goblin",
+        label: "Drops",
+        table_name: "Goblin Drops",
+        main_max_roll: 128,
+        entries: [
+          { item_id: 526, name: "Bones", quantity: [1, 1], always: true, rarity_raw: "Always", section: "100%" },
+          { item_id: 995, name: "Coins", quantity: [5, 15], weight: 32, out_of: 128, rarity: 0.25 },
+        ],
+        tertiary: [
+          { item_id: 2677, name: "Clue scroll (easy)", quantity: [1, 1], weight: 1, out_of: 128, rarity: 1 / 128 },
+        ],
+      },
+    },
+    npcs: {
+      "3028": { npc_id: 3028, name: "Goblin", tables: ["goblin"] },
+      "3029": { npc_id: 3029, name: "Goblin", tables: ["goblin"] },
+    },
+  };
+  const dumpFile = path.join(defsDir, "npc-drops.json");
+  const originalDumpText = JSON.stringify(dumpSnapshot, null, 2);
+  fs.writeFileSync(dumpFile, originalDumpText);
+  fs.writeFileSync(path.join(defsDir, "npc-drop-subtables.json"), JSON.stringify({
+    rareDrop: {
+      name: "rareDrop",
+      wiki_label: "rare drop table",
+      entries: [{ item_id: 1149, name: "Dragon med helm", quantity_raw: "1", rarity_raw: "1/128" }],
+    },
+  }, null, 2));
+  fs.writeFileSync(path.join(defsDir, "custom-npcs.json"), JSON.stringify([
+    { id: 50000, baseNpcId: 3028, npcType: { name: "Shadow Warlord", combatLevel: 350, hitpoints: 800 } },
+  ], null, 2));
+
+  const savedEvents = [];
+  const fullCore = { ...core, ItemDefinition, NpcDefinition };
+  const authoring = createAuthoring(fullCore, root, {
+    emitCustomEvent: (name, payload) => savedEvents.push({ name, payload }),
+  });
+  const server = http.createServer(authoring.handle);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const origin = `http://localhost:${process.env.PORT || 3000}`;
+
+  const call = async (route, body) => {
+    const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { Origin: origin, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+
+  try {
+    // 1. Index lists custom NPCs and shared subtables.
+    const index = await call("/npc-drops");
+    assert.equal(index.status, 200);
+    assert.equal(index.body.customNpcs.length, 1);
+    assert.equal(index.body.customNpcs[0].id, 50000);
+    assert.equal(index.body.customNpcs[0].name, "Shadow Warlord");
+    assert.ok(index.body.sharedTables.some((t) => t.key === "rareDrop"));
+
+    // 2. Save a custom drop table for Custom NPC #50000 with boss flag and shared subtable.
+    const saveCustom = await call("/npc-drops", {
+      revision: index.body.revision,
+      npcId: 50000,
+      npcName: "Shadow Warlord",
+      boss: true,
+      table: {
+        main_max_roll: 128,
+        rolls: 2,
+        entries: [
+          { item_id: 536, name: "Dragon bones", quantity: [1, 1], always: true },
+          { item_id: 4151, name: "Abyssal whip", quantity: [1, 1], weight: 1, out_of: 128, pre_roll: true, once_per_kill: true },
+          { item_id: 995, name: "Coins", quantity: [5000, 15000], weight: 100, out_of: 128 },
+          { shared_table: "rareDrop", name: "rare drop table", weight: 28, out_of: 128 },
+        ],
+        tertiary: [
+          { item_id: 13262, name: "Abyssal orphan", quantity: [1, 1], weight: 1, out_of: 2560 },
+        ],
+      },
+    });
+    assert.equal(saveCustom.status, 200);
+    assert.equal(saveCustom.body.tableId, "custom_npc_50000");
+    assert.equal(saveCustom.body.npc.boss, true);
+    assert.equal(saveCustom.body.isCustomized, true);
+    assert.equal(savedEvents.at(-1).name, "cache-editor:npc-drops-saved");
+
+    // Verify NpcDrops.applyCustomDrops maps Custom NPC #50000 onto its table!
+    const customDoc = JSON.parse(fs.readFileSync(path.join(defsDir, "npc-drops-custom.json"), "utf8"));
+    const runtimeDump = structuredClone(dumpSnapshot);
+    NpcDrops.__internals.applyCustomDrops(runtimeDump, customDoc);
+    assert.deepEqual(runtimeDump.npcs["50000"].tables, ["custom_npc_50000"]);
+    assert.equal(runtimeDump.tables.custom_npc_50000.rolls, 2);
+    assert.equal(runtimeDump.tables.custom_npc_50000.entries.length, 4);
+
+    // 3. Regular NPC #3028 reports shared NPC #3029 and can detach into npc_3028 without altering #3029.
+    const regularView = await call("/npc-drops?npcId=3028");
+    assert.equal(regularView.status, 200);
+    assert.equal(regularView.body.tableId, "goblin");
+    assert.equal(regularView.body.sharedByNpcs.length, 1);
+    assert.equal(regularView.body.sharedByNpcs[0].id, 3029);
+
+    const detachSave = await call("/npc-drops", {
+      revision: saveCustom.body.revision,
+      npcId: 3028,
+      tableId: "goblin",
+      detach: true,
+      table: {
+        main_max_roll: 128,
+        rolls: 1,
+        entries: [
+          { item_id: 526, name: "Bones", quantity: [1, 1], always: true },
+          { item_id: 4151, name: "Abyssal whip", quantity: [1, 1], noted: true, weight: 16, out_of: 128 },
+        ],
+        tertiary: [],
+      },
+    });
+    assert.equal(detachSave.status, 200);
+    assert.equal(detachSave.body.tableId, "npc_3028");
+    assert.equal(detachSave.body.sharedByNpcs.length, 0);
+
+    // Stale revision rejected with 409.
+    const stale = await call("/npc-drops", { revision: index.body.revision, npcId: 3028, reset: true });
+    assert.equal(stale.status, 409);
+
+    // 4. Resetting Regular NPC #3028 restores its stock OSRS goblin table.
+    const resetRegular = await call("/npc-drops", {
+      revision: detachSave.body.revision,
+      npcId: 3028,
+      tableId: "npc_3028",
+      reset: true,
+    });
+    assert.equal(resetRegular.status, 200);
+    assert.equal(resetRegular.body.tableId, "goblin");
+    assert.equal(resetRegular.body.isCustomized, false);
+
+    // Generated npc-drops.json was NEVER modified.
+    assert.equal(fs.readFileSync(dumpFile, "utf8"), originalDumpText);
+  } finally {
     server.close();
     fs.rmSync(root, { recursive: true, force: true });
   }

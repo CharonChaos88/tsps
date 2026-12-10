@@ -6,6 +6,10 @@
  * (HomeTeleportSequence) and has one 30-minute cooldown shared by all four, kept as the minute
  * of the last one (varp 892, as OSRS sends varp 888 for the minigame teleports). The world.json
  * `pluginConfig` setting `HomeTeleports:cooldownMinutes` changes the cooldown.
+ *
+ * Ours: the Lumbridge and Edgeville ones no longer cast. They redirect to what the ::home command
+ * does (plugins/commands/PlayerCommands.plugin.js): an instant move to the world spawn, with no
+ * cast and no cooldown, still through the teleport's usual checks and the boat-at-sea warning.
  */
 
 const { CacheDefinitions } = require("../../src/main/typescript/elvarg/game/cache/CacheDefinitions");
@@ -51,6 +55,13 @@ const HOMES = new Map([
   ["arceuus home teleport", { book: "Arceuus spellbook", x: 1698, y: 3880, width: 5, height: 5 }],
 ]);
 
+/**
+ * The two spells that no longer teleport to their city: they redirect to the ::home command's move,
+ * the world spawn, instantly (no cast, no cooldown). Their HOMES entries stay for the animation
+ * picker and the admin panel's destination list.
+ */
+const HOME_COMMAND_REDIRECTS = new Set(["lumbridge home teleport", "edgeville home teleport"]);
+
 let core;
 let pluginApi;
 
@@ -90,8 +101,25 @@ function minutesLeft(lastMinute, cooldown, now = dateMinutes()) {
   return Math.max(0, cooldown - (now - lastMinute));
 }
 
+/** The ::home command's move (PlayerCommands.plugin.js): the world spawn, instantly. */
+function redirectHomeCommand({ player }) {
+  const destination = core.WorldDefinition.WORLD_SPAWN.clone();
+  if (!core.TeleportHandler.checkReqs(player, destination)) return;
+  core.TeleportHandler.confirm(player, destination, () => {
+    if (core.CombatFactory.inCombat(player)) {
+      player.sendMessage("You can't use this spell during combat.");
+      return;
+    }
+    core.TeleportHandler.teleport(player, destination, core.TeleportType.NORMAL, false, () => {
+      // The landing still counts as a home teleport arrived (the league's "Cast Home Teleport").
+      core.PluginManager?.emitCustomEvent?.(HOME_TELEPORT_LANDED, { player, to: destination });
+    });
+  });
+}
+
 function castHomeTeleport(event) {
-  const home = HOMES.get(spellName(event));
+  const name = spellName(event);
+  const home = HOMES.get(name);
   if (!home) return;
   event.handled = true;
   const { player } = event;
@@ -106,6 +134,10 @@ function castHomeTeleport(event) {
     return;
   }
   if (op !== 1) return;
+  if (HOME_COMMAND_REDIRECTS.has(name)) {
+    redirectHomeCommand(event);
+    return;
+  }
   const left = minutesLeft(Number(player.getAttribute(LAST_HOME_TELEPORT_ATTRIBUTE)), cooldownMinutes());
   if (left > 0) {
     player.sendMessage(`You need to wait another ${left} minutes to cast this spell.`);
@@ -201,7 +233,7 @@ function describeTeleports({ list }) {
 
 module.exports = {
   name: "HomeTeleports",
-  description: "The free home teleport of the standard, Ancient, Lunar and Arceuus spellbooks, with the long cast and one shared 30-minute cooldown.",
+  description: "The free home teleport of the standard, Ancient, Lunar and Arceuus spellbooks, with the long cast and one shared 30-minute cooldown. The Lumbridge and Edgeville ones redirect to ::home: an instant move to the world spawn.",
   config: {
     "HomeTeleports:cooldownMinutes": {
       type: "number", label: "Home teleport cooldown (minutes)", default: 30, min: 0, integer: true,

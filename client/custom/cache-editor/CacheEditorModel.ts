@@ -61,6 +61,16 @@ export const npcAnimationsPath = (id: number) => `/npc-animations?${query({ id }
 export const animationBodiesPath = (id: number) => `/animation-bodies?${query({ id })}`;
 export const gameplayPath = (kind: "item" | "npc", id: number) => `/api/cache-gameplay?${query({ kind, id })}`;
 export const specialWeaponsPath = (q = "") => `/api/cache-special-weapons${q ? `?${query({ q })}` : ""}`;
+export const shopsPath = (scope?: "custom" | "regular") => `/api/cache-shops${scope ? `?${query({ scope })}` : ""}`;
+export const shopLookupPath = (itemIds: readonly number[], npcIds: readonly number[] = []) =>
+    `/api/cache-shop-lookup?${query({
+        items: itemIds.length ? itemIds.join(",") : undefined,
+        npcs: npcIds.length ? npcIds.join(",") : undefined,
+    })}`;
+export const npcDropsPath = (params?: { npcId?: number; tableId?: string; q?: string; scope?: "custom" | "regular"; limit?: number }) => {
+    const qs = params ? query(params) : "";
+    return `/api/cache-npc-drops${qs ? `?${qs}` : ""}`;
+};
 
 export type SpecialWeaponRow = { id: number; name: string; specialId: string; energy: number };
 

@@ -2273,3 +2273,1823 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   SHOP EDITOR — Authentic Old School RuneScape Shop Interface + Companion UI
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.cache-editor-mode-tabs .cache-editor-tab-wide {
+    grid-column: 1 / -1;
+}
+
+/* Sidebar directory */
+.shop-editor-sidebar {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+.shop-editor-input {
+    background: #1c1d21;
+    color: #eee9dd;
+    border: 1px solid #caa95e42;
+    border-radius: 5px;
+    padding: 0 10px;
+    min-height: 34px;
+    width: 100%;
+    min-width: 0;
+    font-size: 13px;
+}
+
+.shop-editor-input:focus {
+    border-color: #caa95ea8;
+    outline: none;
+}
+
+.shop-new-btn {
+    flex: 0 0 auto;
+    min-height: 34px;
+    padding: 0 10px;
+    white-space: nowrap;
+}
+
+.shop-directory-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.shop-directory-row {
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid #caa95e18;
+    transition: background-color 110ms ease;
+}
+
+.shop-directory-row:hover {
+    background: #201f1b;
+}
+
+.shop-directory-row.is-selected {
+    background: #2c281e;
+    box-shadow: inset 3px 0 0 #caa95e;
+}
+
+.shop-directory-row-btn {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex: 1;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 0;
+    background: transparent;
+    color: #e4dfd3;
+    text-align: left;
+}
+
+.shop-directory-row-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+}
+
+.shop-directory-row-name {
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.shop-directory-row-meta {
+    font-size: 11px;
+    color: #9b9587;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.shop-order-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-right: 6px;
+}
+
+.shop-order-controls button {
+    width: 20px;
+    height: 16px;
+    padding: 0;
+    border: 1px solid #caa95e30;
+    border-radius: 3px;
+    background: #1a1b1f;
+    color: #b7b0a0;
+    font-size: 9px;
+    line-height: 1;
+}
+
+.shop-order-controls button:hover:not(:disabled) {
+    border-color: #caa95e90;
+    color: #f3dfae;
+}
+
+/* Main workspace */
+.shop-editor-workspace {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.shop-editor-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 18px;
+    background: #141518;
+    border-bottom: 1px solid #caa95e29;
+}
+
+.shop-editor-topbar-title {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.shop-editor-topbar-name-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.shop-editor-topbar-name-row strong {
+    font-size: 16px;
+    color: #f2ead8;
+}
+
+.shop-id-chip {
+    font-size: 12px;
+    color: #caa95e;
+    background: #282419;
+    border: 1px solid #caa95e44;
+    border-radius: 4px;
+    padding: 1px 6px;
+}
+
+.shop-badge {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid #ffffff20;
+}
+
+.shop-badge.is-new {
+    background: #1f3326;
+    border-color: #4ec47d66;
+    color: #9de8b8;
+}
+
+.shop-badge.is-dirty {
+    background: #3a2b17;
+    border-color: #e2a74d77;
+    color: #f8d28e;
+}
+
+.shop-badge.is-general {
+    background: #1f2d3b;
+    border-color: #63a4db66;
+    color: #a9d5f8;
+}
+
+.shop-badge.is-sell-only {
+    background: #352028;
+    border-color: #d6768f66;
+    color: #f3b4c5;
+}
+
+.shop-editor-topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.shop-editor-topbar-actions button {
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: 5px;
+    font-size: 13px;
+}
+
+.shop-delete-btn {
+    border-color: #c75a5a55 !important;
+    color: #f0a1a1 !important;
+}
+
+.shop-delete-btn:hover:not(:disabled) {
+    background: #381b1b !important;
+    border-color: #e06d6d99 !important;
+    color: #ffd0d0 !important;
+}
+
+.shop-editor-banner {
+    padding: 7px 18px;
+    font-size: 12.5px;
+    border-bottom: 1px solid #caa95e22;
+}
+
+.shop-editor-banner.is-ok {
+    background: #1a271e;
+    color: #a6e3b8;
+}
+
+.shop-editor-banner.is-error {
+    background: #301b1b;
+    color: #f4a4a4;
+}
+
+/* Main stage: OSRS Shop Window on left/center, Companion Panel on right */
+.shop-editor-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 380px);
+    gap: 0;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.osrs-shop-column {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 16px 20px 24px;
+    overflow-y: auto;
+    background:
+        radial-gradient(circle at 50% 0%, #2a241a88 0%, #151412 68%),
+        #141311;
+}
+
+.osrs-stage-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    max-width: 780px;
+    font-size: 12px;
+    color: #a39b8b;
+}
+
+.osrs-stage-toggles {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.osrs-mini-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    color: #d6cbb5;
+    user-select: none;
+}
+
+/* Combined shell (optional ::shops left rail + OSRS Widget 300 shop frame) */
+.osrs-shop-shell {
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+    max-width: 600px;
+}
+
+.osrs-shop-shell.has-custom-rail {
+    max-width: 780px;
+}
+
+/* Authentic ::shops Custom Shops Left Rail (matches CustomShops.plugin.js colors) */
+.osrs-custom-rail {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 182px;
+    width: 182px;
+    max-height: 492px;
+    background: #211b16;
+    border: 2px solid #120e0a;
+    box-shadow:
+        inset 1px 1px 0 #5b4d3c,
+        inset -1px -1px 0 #15100c,
+        0 10px 28px #0008;
+    border-radius: 3px;
+    padding: 6px;
+    gap: 5px;
+}
+
+.osrs-custom-rail-title {
+    color: #ffd27f;
+    font-size: 13px;
+    font-weight: 700;
+    text-align: center;
+    text-shadow: 1px 1px 0 #000;
+    padding: 3px 0 5px;
+    border-bottom: 1px solid #4d3f30;
+}
+
+.osrs-custom-rail-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-right: 2px;
+}
+
+.osrs-custom-rail-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 28px;
+    padding: 3px 5px;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    background: #261f19;
+    color: #e8ded0;
+    font-size: 11.5px;
+    text-align: left;
+    text-shadow: 1px 1px 0 #000;
+}
+
+.osrs-custom-rail-row:hover {
+    background: #3a3125;
+}
+
+.osrs-custom-rail-row.is-active {
+    background: #463a2b;
+    border-color: #ff981f88;
+    color: #ffffff;
+    font-weight: 600;
+}
+
+.osrs-custom-rail-row span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.osrs-custom-rail-noted {
+    margin-top: auto;
+    padding: 5px 6px;
+    border: 1px solid #594b3b;
+    border-radius: 2px;
+    background: #2d251d;
+    color: #e8ded0;
+    font-size: 11.5px;
+    text-shadow: 1px 1px 0 #000;
+}
+
+.osrs-custom-rail-noted .is-on {
+    color: #00ff00;
+    font-weight: 700;
+}
+
+.osrs-custom-rail-noted .is-off {
+    color: #ff9040;
+    font-weight: 700;
+}
+
+/* Authentic OSRS Widget 300 Stone-Bevel Shop Window */
+.osrs-shop-window {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background:
+        repeating-linear-gradient(135deg, #ffffff04 0px, #ffffff04 2px, transparent 2px, transparent 6px),
+        linear-gradient(180deg, #4b4135 0%, #3e3529 14%, #3c3328 100%);
+    border: 3px solid #1a1510;
+    border-radius: 4px;
+    box-shadow:
+        inset 2px 2px 0 #6e604f,
+        inset -2px -2px 0 #262018,
+        0 14px 36px #000a;
+    overflow: hidden;
+}
+
+.osrs-shop-titlebar {
+    display: grid;
+    grid-template-columns: minmax(90px, auto) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background: linear-gradient(180deg, #554a3c 0%, #443a2e 100%);
+    box-shadow: inset 0 1px 0 #7b6c59;
+}
+
+.osrs-shop-currency-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px 2px 5px;
+    background: #2c251c;
+    border: 1px solid #1a1510;
+    box-shadow: inset 1px 1px 0 #18130e, 0 1px 0 #6c5e4c;
+    border-radius: 3px;
+    color: #f3d796;
+    font-size: 11.5px;
+    font-weight: 600;
+    text-shadow: 1px 1px 0 #000;
+    white-space: nowrap;
+}
+
+.osrs-currency-star {
+    color: #ffcf54;
+    font-size: 13px;
+}
+
+.osrs-shop-title-center {
+    display: flex;
+    justify-content: center;
+    min-width: 0;
+}
+
+.osrs-shop-title-btn {
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background: transparent;
+    color: #ff981f;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    text-shadow: 1px 1px 0 #000, 0 0 8px #0006;
+    padding: 2px 8px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.osrs-shop-title-btn:hover {
+    border-color: #ff981f55;
+    background: #2c251c66;
+}
+
+.osrs-shop-title-input {
+    width: 100%;
+    max-width: 280px;
+    background: #262018;
+    color: #ff981f;
+    border: 1px solid #ff981f;
+    border-radius: 3px;
+    padding: 2px 8px;
+    font-size: 15px;
+    font-weight: 700;
+    text-align: center;
+    text-shadow: 1px 1px 0 #000;
+}
+
+.osrs-shop-titlebar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.osrs-shop-slot-count {
+    font-size: 11px;
+    color: #d3c5ad;
+    text-shadow: 1px 1px 0 #000;
+    white-space: nowrap;
+}
+
+.osrs-shop-close-btn {
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    background: linear-gradient(180deg, #8b3326 0%, #631f16 100%);
+    border: 1px solid #1b0d0a;
+    box-shadow: inset 1px 1px 0 #b85645, inset -1px -1px 0 #3f110c;
+    border-radius: 2px;
+    color: #ffdf9a;
+    font-size: 12px;
+    font-weight: 700;
+    text-shadow: 1px 1px 0 #000;
+}
+
+.osrs-shop-close-btn:hover {
+    filter: brightness(1.14);
+}
+
+.osrs-shop-divider {
+    height: 3px;
+    background: linear-gradient(180deg, #211b14 0%, #5e5141 100%);
+}
+
+/* 8-column OSRS Shop Stock Grid */
+.osrs-shop-grid-viewport {
+    padding: 10px 10px 12px;
+    background: #383023;
+    box-shadow: inset 0 2px 8px #0006;
+    max-height: 392px;
+    overflow-y: auto;
+}
+
+.osrs-shop-grid {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 5px;
+}
+
+.osrs-shop-slot {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    aspect-ratio: 1 / 0.94;
+    min-height: 54px;
+    padding: 4px 2px 2px;
+    background: linear-gradient(180deg, #433a2c 0%, #372f23 100%);
+    border: 1px solid #251f17;
+    box-shadow: inset 1px 1px 0 #574c3b66, inset -1px -1px 0 #1f1a1388;
+    border-radius: 2px;
+    color: #fff;
+    user-select: none;
+}
+
+.osrs-shop-slot:hover:not(.is-blank) {
+    background: linear-gradient(180deg, #524736 0%, #42382a 100%);
+    border-color: #9e865e;
+}
+
+.osrs-shop-slot.is-selected {
+    background: linear-gradient(180deg, #5c4f39 0%, #483c2a 100%);
+    border-color: #ffcf54;
+    box-shadow:
+        inset 0 0 0 1px #ffcf54cc,
+        0 0 10px #ff981f55;
+    z-index: 1;
+}
+
+.osrs-shop-slot.is-empty-stock .maker-item-icon {
+    opacity: 0.44;
+    filter: grayscale(0.35);
+}
+
+.osrs-shop-slot.is-dragging {
+    opacity: 0.42;
+}
+
+.osrs-shop-slot.is-drop-target {
+    border-color: #5ee389;
+    box-shadow: inset 0 0 0 2px #5ee389aa;
+}
+
+.osrs-shop-slot.is-blank {
+    background: #332c21;
+    border-color: #292219;
+    box-shadow: inset 1px 1px 2px #0004;
+    cursor: default;
+}
+
+.osrs-shop-slot-add {
+    background: #332b20;
+    border: 1px dashed #caa95e75;
+    box-shadow: none;
+    color: #d9be7f;
+    gap: 1px;
+}
+
+.osrs-shop-slot-add:hover {
+    background: #463a29;
+    border-color: #ffcf54;
+    color: #fff2cc;
+}
+
+.osrs-slot-add-plus {
+    font-size: 18px;
+    line-height: 1;
+    font-weight: 700;
+}
+
+.osrs-slot-add-label {
+    font-size: 9.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+/* Classic OSRS Stack Number Overlay */
+.osrs-slot-qty {
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    font-family: "IBM Plex Mono", "Consolas", monospace;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    text-shadow: 1px 1px 0 #000, -1px 0 0 #000, 0 1px 0 #000;
+    pointer-events: none;
+    z-index: 2;
+}
+
+.osrs-slot-qty.is-yellow { color: #ffff00; }
+.osrs-slot-qty.is-white { color: #ffffff; }
+.osrs-slot-qty.is-green { color: #00ff80; }
+.osrs-slot-qty.is-infinite { color: #00ff80; font-size: 13px; top: 1px; }
+.osrs-slot-qty.is-zero { color: #ff6257; }
+
+/* Optional compact price tag on slot */
+.osrs-slot-price {
+    position: absolute;
+    bottom: 1px;
+    right: 3px;
+    font-size: 9.5px;
+    font-weight: 600;
+    line-height: 1.1;
+    color: #dfd3b8;
+    background: #1a1510cc;
+    padding: 0 3px;
+    border-radius: 2px;
+    pointer-events: none;
+    max-width: calc(100% - 6px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.osrs-slot-price.is-override {
+    color: #ffd56b;
+    background: #2b2110e0;
+}
+
+/* Bottom OSRS Quantity Bar */
+.osrs-shop-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    background: linear-gradient(180deg, #473d31 0%, #3a3126 100%);
+}
+
+.osrs-quantity-group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.osrs-quantity-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #ff981f;
+    text-shadow: 1px 1px 0 #000;
+    margin-right: 4px;
+}
+
+.osrs-stone-btn {
+    min-width: 34px;
+    height: 25px;
+    padding: 0 9px;
+    border-radius: 2px;
+    border: 1px solid #1b1610;
+    background: linear-gradient(180deg, #5e5243 0%, #443a2e 100%);
+    box-shadow: inset 1px 1px 0 #7e705e, inset -1px -1px 0 #2a231b;
+    color: #f0e4ce;
+    font-size: 11.5px;
+    font-weight: 600;
+    text-shadow: 1px 1px 0 #000;
+}
+
+.osrs-stone-btn:hover {
+    filter: brightness(1.1);
+}
+
+.osrs-stone-btn.is-active {
+    background: linear-gradient(180deg, #744423 0%, #522d15 100%);
+    border-color: #ff981f;
+    box-shadow: inset 1px 1px 0 #9f6336, inset -1px -1px 0 #2d1709;
+    color: #ffd480;
+}
+
+/* OSRS Parchment Chatbox Simulator underneath Shop Window */
+.osrs-shop-chatbox {
+    width: 100%;
+    max-width: 780px;
+    background: linear-gradient(180deg, #d7c5a1 0%, #cbb68e 100%);
+    border: 3px solid #3c3123;
+    border-radius: 4px;
+    box-shadow:
+        inset 1px 1px 0 #efe3c8,
+        inset -1px -1px 0 #9e8a66,
+        0 6px 18px #0006;
+    padding: 9px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: #17130d;
+    font-size: 13px;
+}
+
+.osrs-chatbox-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    line-height: 1.35;
+}
+
+.osrs-chatbox-tag {
+    flex: 0 0 36px;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    text-align: center;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: #3d3122;
+    color: #f4dfae;
+}
+
+.osrs-chatbox-row.is-sell {
+    color: #3a2d1d;
+}
+
+/* Right Companion Panel (OSRS Side Panel Inspector / Add Items / Settings / Keepers) */
+.osrs-shop-companion {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: #131417;
+    border-left: 1px solid #caa95e2c;
+}
+
+.osrs-companion-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    padding: 8px 10px;
+    background: #101114;
+    border-bottom: 1px solid #caa95e24;
+}
+
+.osrs-companion-tab {
+    height: 32px;
+    padding: 0 6px;
+    border: 1px solid #caa95e28;
+    border-radius: 4px;
+    background: #1b1c20;
+    color: #a19b8e;
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.osrs-companion-tab:hover {
+    color: #ece6d8;
+    border-color: #caa95e60;
+}
+
+.osrs-companion-tab.is-active {
+    background: #2f2a1f;
+    border-color: #caa95ea8;
+    color: #f6e7c6;
+}
+
+.osrs-companion-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px;
+}
+
+.shop-inspector-panel,
+.shop-add-panel,
+.shop-settings-panel,
+.shop-keepers-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.shop-selected-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px;
+    border-radius: 6px;
+    background: #1b1a17;
+    border: 1px solid #caa95e3a;
+}
+
+.shop-selected-icon-frame {
+    width: 54px;
+    height: 50px;
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    background: #383023;
+    border: 1px solid #6b5b47;
+    flex: 0 0 auto;
+}
+
+.shop-selected-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.shop-selected-meta strong {
+    color: #f3ecdd;
+    font-size: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.shop-selected-base-val {
+    font-size: 11.5px;
+    color: #a9a292;
+}
+
+.shop-field-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+}
+
+.shop-field-group label {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #c5bfb2;
+}
+
+.shop-field-row-2 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 92px;
+    gap: 8px;
+}
+
+.shop-field-row-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.shop-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.shop-chip-btn {
+    padding: 3px 8px;
+    font-size: 11px;
+    border-radius: 4px;
+    border: 1px solid #caa95e36;
+    background: #1d1e22;
+    color: #cfc8b8;
+}
+
+.shop-chip-btn:hover {
+    border-color: #caa95e88;
+    color: #f8ecd0;
+}
+
+.shop-chip-btn.is-active {
+    background: #352e20;
+    border-color: #caa95ecc;
+    color: #ffe39e;
+}
+
+.shop-price-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px;
+    border-radius: 5px;
+    background: #191a1e;
+    border: 1px solid #caa95e22;
+}
+
+.shop-price-summary-grid div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.shop-price-summary-grid span {
+    font-size: 10.5px;
+    color: #938e81;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.shop-price-summary-grid strong {
+    font-size: 12.5px;
+    color: #f3d796;
+}
+
+.shop-slot-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid #caa95e22;
+}
+
+.shop-slot-move-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+}
+
+.shop-slot-move-row button {
+    padding: 5px 4px;
+    font-size: 11px;
+}
+
+.shop-empty-inspector {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 12px;
+    padding: 28px 14px;
+    color: #9c9689;
+    font-size: 13px;
+}
+
+/* Add Items OSRS Inventory-style Shelf */
+.shop-add-defaults {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.osrs-inventory-shelf {
+    background: #2f281f;
+    border: 2px solid #1b1610;
+    box-shadow: inset 1px 1px 0 #534738, inset -1px -1px 0 #1e1812;
+    border-radius: 4px;
+    padding: 8px;
+    min-height: 220px;
+    max-height: 360px;
+    overflow-y: auto;
+}
+
+.osrs-inventory-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+}
+
+.osrs-inv-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 6px 3px 5px;
+    min-height: 66px;
+    background: #3d3427;
+    border: 1px solid #262018;
+    border-radius: 3px;
+    color: #f0e6d2;
+    text-align: center;
+}
+
+.osrs-inv-tile:hover {
+    background: #4e4232;
+    border-color: #caa95e;
+}
+
+.osrs-inv-tile.is-in-shop {
+    border-color: #4ec47d88;
+    background: #333b2a;
+}
+
+.osrs-inv-tile-name {
+    font-size: 10px;
+    line-height: 1.15;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.osrs-inv-tile-check {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    font-size: 8.5px;
+    padding: 1px 3px;
+    border-radius: 2px;
+    background: #1f472c;
+    color: #9ff0b8;
+    font-weight: 700;
+}
+
+.osrs-inv-tile-custom {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    font-size: 8.5px;
+    padding: 1px 4px;
+    border-radius: 2px;
+    background: #453314;
+    color: #ffd87a;
+    font-weight: 700;
+}
+
+.shop-manual-add {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-top: 8px;
+    border-top: 1px solid #caa95e22;
+}
+
+.shop-manual-add label {
+    font-size: 11.5px;
+    color: #b7b1a3;
+}
+
+/* Settings & Keepers helpers */
+.shop-icon-picker-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.shop-icon-preview-box {
+    width: 38px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    background: #383023;
+    border: 1px solid #6b5b47;
+    flex: 0 0 auto;
+}
+
+.shop-mini-search-results {
+    display: flex;
+    flex-direction: column;
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid #caa95e33;
+    border-radius: 5px;
+    background: #18191d;
+}
+
+.shop-mini-hit {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 0;
+    border-bottom: 1px solid #caa95e18;
+    background: transparent;
+    color: #e4dfd3;
+    font-size: 12px;
+    text-align: left;
+}
+
+.shop-mini-hit:hover {
+    background: #27251e;
+}
+
+.shop-mini-hit span:first-of-type {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.shop-checkbox-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 9px 10px;
+    border-radius: 5px;
+    background: #18191d;
+    border: 1px solid #caa95e22;
+}
+
+.shop-checkbox-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12px;
+    color: #cdc7b9;
+    cursor: pointer;
+}
+
+.shop-slot-select {
+    width: 82px !important;
+    flex: 0 0 82px;
+}
+
+.shop-keeper-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.shop-keeper-group {
+    border: 1px solid #caa95e2a;
+    border-radius: 5px;
+    overflow: hidden;
+    background: #18191d;
+}
+
+.shop-keeper-group-header {
+    padding: 5px 10px;
+    background: #21201b;
+    border-bottom: 1px solid #caa95e22;
+    font-size: 11px;
+    font-weight: 600;
+    color: #d6bf86;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.shop-keeper-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid #caa95e15;
+}
+
+.shop-keeper-row:last-child {
+    border-bottom: 0;
+}
+
+.shop-keeper-row > div {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.shop-keeper-row strong {
+    font-size: 12.5px;
+    color: #ece6d8;
+}
+
+/* Authentic OSRS Right-Click "Choose Option" Context Menu */
+.osrs-context-menu {
+    position: fixed;
+    z-index: 6000;
+    min-width: 196px;
+    background: #5d5447;
+    border: 2px solid #0e0c0a;
+    box-shadow:
+        inset 1px 1px 0 #7b7060,
+        0 8px 24px #000a;
+    display: flex;
+    flex-direction: column;
+    padding: 2px;
+}
+
+.osrs-context-header {
+    background: #13110e;
+    color: #c2b8a3;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 3px 7px;
+    margin-bottom: 2px;
+}
+
+.osrs-context-menu button {
+    border: 0;
+    background: #4e463b;
+    color: #ffffff;
+    text-align: left;
+    padding: 4px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    text-shadow: 1px 1px 0 #000;
+}
+
+.osrs-context-menu button:hover:not(:disabled) {
+    background: #6a5f50;
+    color: #ffff00;
+}
+
+.osrs-context-menu button.is-danger:hover:not(:disabled) {
+    color: #ff8e80;
+}
+
+.osrs-ctx-item {
+    color: #ff981f;
+}
+
+@media (max-width: 1160px) {
+    .shop-editor-stage {
+        grid-template-columns: minmax(0, 1fr);
+        overflow-y: auto;
+    }
+
+    .osrs-shop-companion {
+        border-left: 0;
+        border-top: 1px solid #caa95e2c;
+    }
+
+    .osrs-shop-grid {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+}
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   NPC DROP EDITOR — OSRS Drop Table, Rarity Badges & Loot Tracker Simulator
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.drop-editor-sidebar {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+.drop-sidebar-subfilter {
+    display: flex;
+    gap: 6px;
+}
+
+.drop-npc-lvl {
+    flex: 0 0 42px;
+    text-align: center;
+    font-family: "IBM Plex Mono", "Consolas", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 4px;
+    border-radius: 4px;
+    background: #23242a;
+    border: 1px solid #caa95e2c;
+    color: #c9c1ad;
+}
+
+.drop-npc-lvl.is-boss {
+    background: #3a1f1c;
+    border-color: #e0765e77;
+    color: #ffbe9e;
+}
+
+.drop-editor-workspace {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.drop-editor-empty-state {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    padding: 32px;
+    color: #9e9788;
+    font-size: 14px;
+}
+
+.drop-table-variant-select {
+    width: auto !important;
+    max-width: 240px;
+}
+
+.drop-editor-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 370px);
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.drop-table-column {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    background: #16171a;
+}
+
+.drop-table-summary-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 16px;
+    background: #131417;
+    border-bottom: 1px solid #caa95e24;
+}
+
+.drop-table-controls-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.drop-inline-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: #b7b0a1;
+}
+
+.drop-table-id-label {
+    padding: 3px 7px;
+    border-radius: 4px;
+    background: #1d1e22;
+    border: 1px solid #caa95e2c;
+    color: #dfd4b8;
+    font-size: 12px;
+}
+
+.drop-compact-num {
+    width: 78px !important;
+    min-height: 30px !important;
+    padding: 0 7px !important;
+}
+
+.drop-boss-toggle {
+    font-size: 12px;
+}
+
+.drop-avg-gp {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 5px;
+    background: #232018;
+    border: 1px solid #caa95e44;
+}
+
+.drop-avg-gp span {
+    font-size: 11px;
+    color: #a89f8d;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.drop-avg-gp strong {
+    font-size: 13px;
+    color: #ffd875;
+}
+
+/* Main Pool Weight Meter */
+.drop-pool-meter {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.drop-pool-meter-bar {
+    flex: 1;
+    height: 8px;
+    border-radius: 999px;
+    background: #232429;
+    overflow: hidden;
+    border: 1px solid #caa95e26;
+}
+
+.drop-pool-meter-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #caa95e 0%, #e4be6d 100%);
+    transition: width 160ms ease;
+}
+
+.drop-pool-meter-fill.is-full {
+    background: linear-gradient(90deg, #3da666 0%, #58ce84 100%);
+}
+
+.drop-pool-meter-fill.is-overflow {
+    background: linear-gradient(90deg, #c74a4a 0%, #e86b6b 100%);
+}
+
+.drop-pool-meter-text {
+    font-size: 11.5px;
+    color: #b4ada0;
+    white-space: nowrap;
+}
+
+.drop-shared-warning {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 7px 10px;
+    border-radius: 5px;
+    background: #2b2316;
+    border: 1px solid #d9a44a55;
+    color: #ebd09b;
+    font-size: 12px;
+}
+
+.drop-shared-warning code {
+    color: #ffe3a3;
+}
+
+/* Bucket filter toolbar */
+.drop-bucket-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 16px;
+    background: #151619;
+    border-bottom: 1px solid #caa95e22;
+}
+
+.drop-bucket-tabs {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.drop-row-search {
+    width: 190px !important;
+    min-height: 28px !important;
+    font-size: 12px !important;
+}
+
+/* Drop table rows */
+.drop-rows-viewport {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px 14px 18px;
+}
+
+.drop-empty-table {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 40px 20px;
+    text-align: center;
+    color: #9e9788;
+}
+
+.drop-rows-list {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid #caa95e2e;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #1a1b1f;
+}
+
+.drop-row-header,
+.drop-row-item {
+    display: grid;
+    grid-template-columns: minmax(170px, 1.6fr) 104px 148px 136px 96px 56px;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+}
+
+.drop-row-header {
+    background: #121316;
+    border-bottom: 1px solid #caa95e30;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #9e9788;
+}
+
+.drop-row-item {
+    border-bottom: 1px solid #caa95e18;
+    transition: background-color 100ms ease;
+}
+
+.drop-row-item:last-child {
+    border-bottom: 0;
+}
+
+.drop-row-item:hover {
+    background: #222329;
+}
+
+.drop-row-item-col {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+}
+
+.drop-row-icon-box {
+    position: relative;
+    width: 38px;
+    height: 34px;
+    flex: 0 0 38px;
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    background: #383023;
+    border: 1px solid #5d4f3d;
+}
+
+.drop-special-icon {
+    font-size: 16px;
+    color: #d6b873;
+}
+
+.drop-special-icon.is-nothing {
+    color: #9b9588;
+}
+
+.drop-noted-pip {
+    position: absolute;
+    bottom: 1px;
+    right: 1px;
+    font-size: 8.5px;
+    font-weight: 700;
+    line-height: 1;
+    padding: 1px 3px;
+    border-radius: 2px;
+    background: #e6d5b1;
+    color: #1c1710;
+    pointer-events: none;
+}
+
+.drop-row-title-block {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.drop-row-title-block strong {
+    font-size: 13px;
+    color: #f0eadc;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.drop-row-sub {
+    font-size: 11px;
+    color: #989184;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.drop-row-bucket-col,
+.drop-row-qty-col {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.drop-inline-select {
+    min-height: 28px !important;
+    font-size: 12px !important;
+    padding: 0 24px 0 7px !important;
+}
+
+.drop-qty-inputs,
+.drop-rate-inputs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.drop-tiny-num {
+    min-height: 28px !important;
+    padding: 0 5px !important;
+    font-size: 12px !important;
+    width: 60px !important;
+}
+
+.drop-pool-denom {
+    font-family: "IBM Plex Mono", "Consolas", monospace;
+    font-size: 12px;
+    color: #bdb5a5;
+    padding: 0 4px;
+}
+
+.drop-tiny-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: #b4ada0;
+    cursor: pointer;
+}
+
+.drop-always-text,
+.drop-muted-dash {
+    font-size: 11.5px;
+    color: #8f9bb0;
+}
+
+/* Classic OSRS Wiki Rarity Badges */
+.osrs-rarity-pill {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 6px;
+    border-radius: 4px;
+    border: 1px solid #ffffff24;
+    line-height: 1.15;
+    text-align: center;
+}
+
+.osrs-rarity-pill strong {
+    font-size: 11.5px;
+    font-weight: 700;
+}
+
+.osrs-rarity-pill span {
+    font-size: 10px;
+    opacity: 0.88;
+}
+
+.osrs-rarity-pill.is-always {
+    background: #1b3650;
+    border-color: #5ca4e688;
+    color: #b4dcff;
+}
+
+.osrs-rarity-pill.is-common {
+    background: #1d3c27;
+    border-color: #52c97988;
+    color: #a8f0bf;
+}
+
+.osrs-rarity-pill.is-uncommon {
+    background: #3e3718;
+    border-color: #d9c04e88;
+    color: #f7e699;
+}
+
+.osrs-rarity-pill.is-rare {
+    background: #472b15;
+    border-color: #e68c4588;
+    color: #ffc896;
+}
+
+.osrs-rarity-pill.is-very-rare {
+    background: #4a1c20;
+    border-color: #e65c6788;
+    color: #ffb0b8;
+}
+
+.drop-row-actions-col {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+}
+
+.drop-icon-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    border: 1px solid #caa95e33;
+    background: #1e1f24;
+    color: #c8c1b2;
+    font-size: 12px;
+}
+
+.drop-icon-btn:hover {
+    border-color: #caa95e88;
+    color: #fff2cc;
+}
+
+.drop-icon-btn.is-danger:hover {
+    background: #3d1d1d;
+    border-color: #e06d6d;
+    color: #ffc5c5;
+}
+
+/* Companion 3-tab header, subtables, and OSRS Loot Tracker simulator */
+.drop-companion-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 8px 10px;
+    background: #101114;
+    border-bottom: 1px solid #caa95e24;
+}
+
+.drop-add-noted-box {
+    justify-content: center;
+}
+
+.drop-subtables-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid #caa95e22;
+}
+
+.drop-subtables-section label {
+    font-size: 11.5px;
+    color: #c5bfb2;
+    font-weight: 500;
+}
+
+.drop-sim-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.drop-sim-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.osrs-loot-tracker {
+    background: #2f281f;
+    border: 2px solid #1b1610;
+    box-shadow: inset 1px 1px 0 #5b4e3e, inset -1px -1px 0 #1e1812;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.osrs-loot-tracker-header {
+    padding: 8px 10px;
+    background: linear-gradient(180deg, #4b4135 0%, #3a3126 100%);
+    border-bottom: 2px solid #1d1711;
+}
+
+.osrs-loot-tracker-header div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.osrs-loot-tracker-header strong {
+    color: #ff981f;
+    font-size: 13px;
+    text-shadow: 1px 1px 0 #000;
+}
+
+.osrs-loot-tracker-header span {
+    color: #dfd2b6;
+    font-size: 11.5px;
+    text-shadow: 1px 1px 0 #000;
+}
+
+.osrs-loot-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 4px;
+    padding: 8px;
+    max-height: 420px;
+    overflow-y: auto;
+}
+
+@media (max-width: 1160px) {
+    .drop-editor-stage {
+        grid-template-columns: minmax(0, 1fr);
+        overflow-y: auto;
+    }
+
+    .drop-row-header,
+    .drop-row-item {
+        grid-template-columns: minmax(140px, 1.4fr) 92px 136px 124px 86px 52px;
+    }
+}

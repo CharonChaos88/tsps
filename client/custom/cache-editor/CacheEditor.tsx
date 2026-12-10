@@ -7,6 +7,8 @@ import { LocModelType } from "../../rs/config/loctype/LocModelType";
 import "./CacheEditor.css";
 import { CacheEditorTools } from "./CacheEditorTools";
 import { CustomMakers, useModelBytesCache } from "./CustomMakers";
+import { ShopEditor } from "./ShopEditor";
+import { DropEditor } from "./DropEditor";
 import { ItemIcon } from "./ItemIcon";
 import { ITEM_CATEGORY_LABELS, type ItemCategory, type ModelSlotRef } from "./MakerModel";
 import { CustomItemRegistry } from "../items/CustomItemRegistry";
@@ -82,19 +84,21 @@ const readBase64 = (file: File) => new Promise<string>((resolve, reject) => {
     reader.readAsDataURL(file);
 });
 
-type EditorMode = "definitions" | "assets" | "npc-maker" | "item-maker";
+type EditorMode = "definitions" | "assets" | "npc-maker" | "item-maker" | "shop-editor" | "drop-editor";
 
 const NATIVE_SECTIONS: ReadonlyArray<{ id: EditorMode; label: string }> = [
     { id: "definitions", label: "Definitions" },
     { id: "assets", label: "Assets" },
     { id: "npc-maker", label: "NPC Maker" },
     { id: "item-maker", label: "Item Maker" },
+    { id: "shop-editor", label: "Shop Editor" },
+    { id: "drop-editor", label: "NPC Drops" },
 ];
 
 function initialEditorMode(): EditorMode {
     try {
         const param = new URLSearchParams(window.location.search).get("mode");
-        if (param === "assets" || param === "npc-maker" || param === "item-maker") return param;
+        if (param === "assets" || param === "npc-maker" || param === "item-maker" || param === "shop-editor" || param === "drop-editor") return param;
     } catch { /* non-browser */ }
     return "definitions";
 }
@@ -950,7 +954,7 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                     selection={shown}
                     nativeSections={NATIVE_SECTIONS}
                     onReturn={(next) => {
-                        const target: EditorMode = next === "assets" || next === "npc-maker" || next === "item-maker" ? next : "definitions";
+                        const target: EditorMode = next === "assets" || next === "npc-maker" || next === "item-maker" || next === "shop-editor" || next === "drop-editor" ? next : "definitions";
                         setMode(target);
                         if (target === "assets") void loadAssets();
                     }}
@@ -966,11 +970,13 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                     <button type="button" role="tab" aria-selected={mode === "assets"} style={styles.tab(mode === "assets")} onClick={() => { setMode("assets"); void loadAssets(); }}>Assets</button>
                     <button type="button" role="tab" aria-selected={mode === "npc-maker"} style={styles.tab(mode === "npc-maker")} onClick={() => setMode("npc-maker")}>NPC Maker</button>
                     <button type="button" role="tab" aria-selected={mode === "item-maker"} style={styles.tab(mode === "item-maker")} onClick={() => setMode("item-maker")}>Item Maker</button>
+                    <button type="button" role="tab" aria-selected={mode === "shop-editor"} style={styles.tab(mode === "shop-editor")} onClick={() => setMode("shop-editor")}>Shop Editor</button>
+                    <button type="button" role="tab" aria-selected={mode === "drop-editor"} style={styles.tab(mode === "drop-editor")} onClick={() => setMode("drop-editor")}>NPC Drops</button>
                 </div>
                 <div
                     ref={setMakerSidebarHost}
                     className="maker-sidebar-host"
-                    style={{ display: mode === "npc-maker" || mode === "item-maker" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}
+                    style={{ display: mode === "npc-maker" || mode === "item-maker" || mode === "shop-editor" || mode === "drop-editor" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}
                 />
                 {mode === "assets" ? (
                     <>
@@ -1159,7 +1165,23 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
             </div>
 
             <main className="cache-editor-main" style={styles.main}>
-                {mode === "npc-maker" || mode === "item-maker" ? (
+                {mode === "drop-editor" ? (
+                    <DropEditor
+                        authoring={authoring}
+                        contentBase={contentBase}
+                        client={client}
+                        clientReady={clientReady}
+                        sidebarHost={makerSidebarHost}
+                    />
+                ) : mode === "shop-editor" ? (
+                    <ShopEditor
+                        authoring={authoring}
+                        contentBase={contentBase}
+                        client={client}
+                        clientReady={clientReady}
+                        sidebarHost={makerSidebarHost}
+                    />
+                ) : mode === "npc-maker" || mode === "item-maker" ? (
                     <CustomMakers
                         kind={mode === "npc-maker" ? "npc" : "item"}
                         authoring={authoring}

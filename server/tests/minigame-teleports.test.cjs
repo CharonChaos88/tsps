@@ -79,6 +79,7 @@ const core = {
     Location,
     WorldDefinition,
   CacheDefinitions,
+    TeleportType: require('../dist/game/model/teleportation/TeleportType').TeleportType,
     Skill: require('../dist/game/model/Skill').Skill,
     GameConstants: require('../dist/game/GameConstants').GameConstants,
 };
@@ -312,18 +313,19 @@ test('cooldowns: the captured messages, and the varps set on landing', async (t)
     assert.equal(MinigameTeleports._test.minutesLeft(now - 19, now), 1);
     assert.equal(MinigameTeleports._test.minutesLeft(now - 20, now), 0);
 
+    // Lunar, as the Lumbridge and Edgeville spells redirect to ::home and carry no cooldown.
     const home = recordingPlayer();
     home.player.setAttribute(HomeTeleports._test.LAST_HOME_TELEPORT_ATTRIBUTE, now - 5);
-    const lumbridge = CacheDefinitions.getSpellByName('Lumbridge Home Teleport');
+    const lunar = CacheDefinitions.getSpellByName('Lunar Home Teleport');
     HomeTeleports._test.castHomeTeleport({
-        player: home.player, buttonId: lumbridge.widgetId, itemId: lumbridge.itemId, handled: false,
+        player: home.player, buttonId: lunar.widgetId, itemId: lunar.itemId, handled: false,
     });
     assert.deepEqual(home.ticks.flat(), ['You need to wait another 25 minutes to cast this spell.']);
 
     // Off cooldown: the home teleport lands and records the minute in varp 892.
     const fresh = recordingPlayer();
     HomeTeleports._test.castHomeTeleport({
-        player: fresh.player, buttonId: lumbridge.widgetId, itemId: lumbridge.itemId, opId: 1, handled: false,
+        player: fresh.player, buttonId: lunar.widgetId, itemId: lunar.itemId, opId: 1, handled: false,
     });
     run(fresh.ticks, fresh.nextTick, 26);
     assert.ok(fresh.ticks.flat().includes(`varp 892=${Sequence.dateMinutes()}`));
@@ -338,9 +340,10 @@ test('HomeTeleports:cooldownMinutes sets the cooldown, and varp 892 shifts so th
     attachPlugins([]);
     const { LAST_HOME_TELEPORT_ATTRIBUTE: LAST, castHomeTeleport, clientMinute, sendLastHomeTeleport } = HomeTeleports._test;
     const now = Sequence.dateMinutes();
-    const lumbridge = CacheDefinitions.getSpellByName('Lumbridge Home Teleport');
+    // Lunar: the Lumbridge and Edgeville spells redirect to ::home and carry no cooldown.
+    const lunar = CacheDefinitions.getSpellByName('Lunar Home Teleport');
     const cast = (player) => castHomeTeleport({
-        player, buttonId: lumbridge.widgetId, itemId: lumbridge.itemId, opId: 1, handled: false,
+        player, buttonId: lunar.widgetId, itemId: lunar.itemId, opId: 1, handled: false,
     });
 
     const waiting = recordingPlayer();
@@ -386,6 +389,31 @@ test('Animation opens the native picker for every home spell without casting or 
         assert.equal(event.handled, true, name);
         assert.deepEqual(f.ticks.flat(), ['varp 4559=4093', 'varp 4560=1', 'interface 525', 'flags 34406408 0..10=2', 'script 7707'], name);
         assert.equal(f.player.getAttribute(HomeTeleports._test.LAST_HOME_TELEPORT_ATTRIBUTE), minute);
+    }
+});
+
+test('the Lumbridge and Edgeville home teleports redirect to ::home: the world spawn at once, no cast, no cooldown', async (t) => {
+    stubWorld(t)(() => {});
+    await CachePipeline.initialize(path.resolve(__dirname, '..'));
+    attachPlugins([]);
+    const { TeleportType } = require('../dist/game/model/teleportation/TeleportType');
+    const teleported = [];
+    t.mock.method(TeleportHandler, 'teleport', (player, to, type) => teleported.push({ player, to, type }));
+    const now = Sequence.dateMinutes();
+    for (const name of ['Lumbridge Home Teleport', 'Edgeville Home Teleport']) {
+        teleported.length = 0;
+        const spell = CacheDefinitions.getSpellByName(name);
+        assert.ok(spell, name);
+        const f = recordingPlayer();
+        // On cooldown, and it still goes: the redirect has no cooldown of its own, as ::home has none.
+        f.player.setAttribute(HomeTeleports._test.LAST_HOME_TELEPORT_ATTRIBUTE, now);
+        const event = { player: f.player, buttonId: spell.widgetId, itemId: spell.itemId, opId: 1, handled: false };
+        HomeTeleports._test.castHomeTeleport(event);
+        assert.equal(event.handled, true, name);
+        assert.deepEqual(teleported.map((call) => [call.player === f.player, call.to.getX(), call.to.getY(), call.to.getZ(), call.type]),
+            [[true, WorldDefinition.WORLD_SPAWN.getX(), WorldDefinition.WORLD_SPAWN.getY(), WorldDefinition.WORLD_SPAWN.getZ(), TeleportType.NORMAL]],
+            `${name}: the world spawn, as ::home moves (${f.ticks.flat().join(' | ')})`);
+        assert.deepEqual(f.ticks.flat(), [], `${name}: nothing cast, nothing refused`);
     }
 });
 

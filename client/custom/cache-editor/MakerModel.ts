@@ -429,14 +429,25 @@ export type NpcMakerDraft = {
     defenceLevel: number;
     rangedLevel: number;
     magicLevel: number;
+    attackBonusMelee: number;
+    attackBonusMagic: number;
+    attackBonusRanged: number;
+    defenceStab: number;
+    defenceSlash: number;
+    defenceCrush: number;
+    defenceMagic: number;
+    defenceRanged: number;
     aggressive: boolean;
+    attackable: boolean;
     poisonous: boolean;
     venomous: boolean;
     immunePoison: boolean;
     immuneVenom: boolean;
+    slayerLevel: number;
     respawn: number;
     walkRadius: number;
     huntRange: number;
+    attackRange: number;
     // Display flags
     isVisible: boolean;
     isClickable: boolean;
@@ -578,14 +589,25 @@ export function createBlankNpcDraft(id: number): NpcMakerDraft {
         defenceLevel: 1,
         rangedLevel: 1,
         magicLevel: 1,
+        attackBonusMelee: 0,
+        attackBonusMagic: 0,
+        attackBonusRanged: 0,
+        defenceStab: 0,
+        defenceSlash: 0,
+        defenceCrush: 0,
+        defenceMagic: 0,
+        defenceRanged: 0,
         aggressive: false,
+        attackable: true,
         poisonous: false,
         venomous: false,
         immunePoison: false,
         immuneVenom: false,
+        slayerLevel: 0,
         respawn: 25,
         walkRadius: 3,
         huntRange: 3,
+        attackRange: 0,
         isVisible: true,
         isClickable: true,
         isInteractable: true,
@@ -1519,5 +1541,156 @@ export function buildCustomNpcJsonPayload(draft: NpcMakerDraft, baseNpcLimit = 5
         npcDef,
         modelLibraryPaths,
         chatheadLibraryPaths,
+    };
+}
+
+export type RegularNpcSummary = {
+    id: number;
+    name: string;
+    combatLevel?: number;
+    hitpoints?: number;
+    maxHit?: number;
+    attackType?: string;
+    edited: boolean;
+};
+
+export type RegularNpcGameplayRow = {
+    id?: number;
+    name?: string;
+    edited?: boolean;
+    examine?: string;
+    combatLevel?: number;
+    hitpoints?: number;
+    maxHit?: number;
+    attackSpeed?: number;
+    attackType?: string;
+    attackLevel?: number;
+    strengthLevel?: number;
+    defenceLevel?: number;
+    rangedLevel?: number;
+    magicLevel?: number;
+    attackBonusMelee?: number;
+    attackBonusMagic?: number;
+    attackBonusRanged?: number;
+    defenceStab?: number;
+    defenceSlash?: number;
+    defenceCrush?: number;
+    defenceMagic?: number;
+    defenceRanged?: number;
+    aggressive?: boolean;
+    attackable?: boolean;
+    poisonous?: boolean;
+    venomous?: boolean;
+    immunePoison?: boolean;
+    immuneVenom?: boolean;
+    slayerLevel?: number;
+    respawn?: number;
+    walkRadius?: number;
+    huntRange?: number;
+    attackRange?: number;
+    anims?: { attack?: number; block?: number; death?: number; spawn?: number | null };
+};
+
+/**
+ * Hydrates an NpcMakerDraft for editing a regular OSRS NPC (ID < 50000) backed by
+ * `server/data/definitions/npc-combat-defs.json`. Preserves cache visuals for live 3D preview
+ * and loads all live combat stats, bonuses, flags, examine text, and combat animations.
+ */
+export function hydrateRegularNpcDraft(
+    id: number,
+    cacheDef: CacheDefinition | null,
+    live: RegularNpcGameplayRow | null,
+    storedRow?: RegularNpcGameplayRow | null,
+): NpcMakerDraft {
+    const draft = hydrateNpcDraft(id, cacheDef, null, { kind: "npc", id, baseId: null, fields: {} });
+    const src = { ...(live ?? {}), ...(storedRow?.edited ? storedRow : {}) };
+    const storedAnims = storedRow?.edited ? storedRow.anims : undefined;
+    const liveAnims = live?.anims;
+
+    draft.id = id;
+    draft.baseId = null;
+    draft.baseName = null;
+    draft.name = cacheDef?.name ?? live?.name ?? storedRow?.name ?? `NPC ${id}`;
+    draft.desc = typeof src.examine === "string" ? src.examine : draft.desc;
+    if (Number.isInteger(src.combatLevel)) draft.combatLevel = src.combatLevel as number;
+    if (Number.isInteger(src.hitpoints)) draft.hitpoints = Math.max(1, src.hitpoints as number);
+    if (Number.isInteger(src.maxHit)) draft.maxHit = Math.max(0, src.maxHit as number);
+    if (Number.isInteger(src.attackSpeed) && (src.attackSpeed as number) >= 1) draft.attackSpeed = src.attackSpeed as number;
+    if (typeof src.attackType === "string") {
+        const upper = src.attackType.trim().toUpperCase();
+        draft.attackType = upper === "RANGED" || upper === "MAGIC" ? upper : "MELEE";
+    }
+    if (Number.isInteger(src.attackLevel)) draft.attackLevel = src.attackLevel as number;
+    if (Number.isInteger(src.strengthLevel)) draft.strengthLevel = src.strengthLevel as number;
+    if (Number.isInteger(src.defenceLevel)) draft.defenceLevel = src.defenceLevel as number;
+    if (Number.isInteger(src.rangedLevel)) draft.rangedLevel = src.rangedLevel as number;
+    if (Number.isInteger(src.magicLevel)) draft.magicLevel = src.magicLevel as number;
+    if (Number.isFinite(src.attackBonusMelee)) draft.attackBonusMelee = Math.trunc(src.attackBonusMelee as number);
+    if (Number.isFinite(src.attackBonusMagic)) draft.attackBonusMagic = Math.trunc(src.attackBonusMagic as number);
+    if (Number.isFinite(src.attackBonusRanged)) draft.attackBonusRanged = Math.trunc(src.attackBonusRanged as number);
+    if (Number.isFinite(src.defenceStab)) draft.defenceStab = Math.trunc(src.defenceStab as number);
+    if (Number.isFinite(src.defenceSlash)) draft.defenceSlash = Math.trunc(src.defenceSlash as number);
+    if (Number.isFinite(src.defenceCrush)) draft.defenceCrush = Math.trunc(src.defenceCrush as number);
+    if (Number.isFinite(src.defenceMagic)) draft.defenceMagic = Math.trunc(src.defenceMagic as number);
+    if (Number.isFinite(src.defenceRanged)) draft.defenceRanged = Math.trunc(src.defenceRanged as number);
+    if (typeof src.aggressive === "boolean") draft.aggressive = src.aggressive;
+    if (typeof src.attackable === "boolean") draft.attackable = src.attackable;
+    if (typeof src.poisonous === "boolean") draft.poisonous = src.poisonous;
+    if (typeof src.venomous === "boolean") draft.venomous = src.venomous;
+    if (typeof src.immunePoison === "boolean") draft.immunePoison = src.immunePoison;
+    if (typeof src.immuneVenom === "boolean") draft.immuneVenom = src.immuneVenom;
+    if (Number.isInteger(src.slayerLevel)) draft.slayerLevel = Math.max(0, src.slayerLevel as number);
+    if (Number.isInteger(src.respawn)) draft.respawn = Math.max(0, src.respawn as number);
+    if (Number.isInteger(src.walkRadius)) draft.walkRadius = Math.max(0, src.walkRadius as number);
+    if (Number.isInteger(src.huntRange)) draft.huntRange = Math.max(0, src.huntRange as number);
+    if (Number.isInteger(src.attackRange)) draft.attackRange = Math.max(0, src.attackRange as number);
+    if (Number.isInteger(storedAnims?.attack ?? liveAnims?.attack)) draft.attackAnim = (storedAnims?.attack ?? liveAnims?.attack) as number;
+    if (Number.isInteger(storedAnims?.block ?? liveAnims?.block)) draft.blockAnim = (storedAnims?.block ?? liveAnims?.block) as number;
+    if (Number.isInteger(storedAnims?.death ?? liveAnims?.death)) draft.deathAnim = (storedAnims?.death ?? liveAnims?.death) as number;
+    return draft;
+}
+
+/** Builds the `POST /npc-gameplay` payload overwriting a regular NPC's entry in `npc-combat-defs.json`. */
+export function buildRegularNpcGameplayPayload(draft: NpcMakerDraft): RegularNpcGameplayRow & { id: number } {
+    if (!Number.isInteger(draft.id) || draft.id < 0 || draft.id >= 50000) {
+        throw new Error("Select a regular OSRS NPC (ID below 50000) to edit");
+    }
+    return {
+        id: draft.id,
+        examine: draft.desc.trim(),
+        combatLevel: Math.max(0, Math.min(2000, Math.round(draft.combatLevel || 0))),
+        hitpoints: Math.max(1, Math.min(100000, Math.round(draft.hitpoints || 1))),
+        maxHit: Math.max(0, Math.min(10000, Math.round(draft.maxHit || 0))),
+        attackSpeed: Math.max(1, Math.min(100, Math.round(draft.attackSpeed || 4))),
+        attackType: draft.attackType,
+        attackLevel: Math.max(0, Math.min(2000, Math.round(draft.attackLevel || 0))),
+        strengthLevel: Math.max(0, Math.min(2000, Math.round(draft.strengthLevel || 0))),
+        defenceLevel: Math.max(0, Math.min(2000, Math.round(draft.defenceLevel || 0))),
+        rangedLevel: Math.max(0, Math.min(2000, Math.round(draft.rangedLevel || 0))),
+        magicLevel: Math.max(0, Math.min(2000, Math.round(draft.magicLevel || 0))),
+        attackBonusMelee: Math.max(-1000, Math.min(5000, Math.round(draft.attackBonusMelee || 0))),
+        attackBonusMagic: Math.max(-1000, Math.min(5000, Math.round(draft.attackBonusMagic || 0))),
+        attackBonusRanged: Math.max(-1000, Math.min(5000, Math.round(draft.attackBonusRanged || 0))),
+        defenceStab: Math.max(-1000, Math.min(5000, Math.round(draft.defenceStab || 0))),
+        defenceSlash: Math.max(-1000, Math.min(5000, Math.round(draft.defenceSlash || 0))),
+        defenceCrush: Math.max(-1000, Math.min(5000, Math.round(draft.defenceCrush || 0))),
+        defenceMagic: Math.max(-1000, Math.min(5000, Math.round(draft.defenceMagic || 0))),
+        defenceRanged: Math.max(-1000, Math.min(5000, Math.round(draft.defenceRanged || 0))),
+        aggressive: draft.aggressive,
+        attackable: draft.attackable,
+        poisonous: draft.poisonous,
+        venomous: draft.venomous,
+        immunePoison: draft.immunePoison,
+        immuneVenom: draft.immuneVenom,
+        slayerLevel: Math.max(0, Math.min(120, Math.round(draft.slayerLevel || 0))),
+        respawn: Math.max(0, Math.min(10000, Math.round(draft.respawn || 0))),
+        walkRadius: Math.max(0, Math.min(50, Math.round(draft.walkRadius || 0))),
+        huntRange: Math.max(0, Math.min(50, Math.round(draft.huntRange || 0))),
+        attackRange: Math.max(0, Math.min(30, Math.round(draft.attackRange || 0))),
+        anims: {
+            attack: Math.max(-1, Math.min(65534, Math.round(draft.attackAnim))),
+            block: Math.max(-1, Math.min(65534, Math.round(draft.blockAnim))),
+            death: Math.max(-1, Math.min(65534, Math.round(draft.deathAnim))),
+        },
     };
 }

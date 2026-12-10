@@ -71,9 +71,35 @@ type CombatAnimation = {
     attackRange?: number;
     /** Entity-collision flags it holds: "none" or "all"; the NPC flag alone when absent. */
     blockWalk?: string;
-    /** Manager-authored combat values, applied only to cloned custom NPC IDs. */
+    /** Manager-authored combat values, applied to cloned custom NPC IDs or `edited: true` regular NPCs. */
+    edited?: boolean;
+    examine?: string;
+    combatLevel?: number;
+    hitpoints?: number;
     maxHit?: number;
+    attackSpeed?: number;
     attackType?: string;
+    attackLevel?: number;
+    strengthLevel?: number;
+    defenceLevel?: number;
+    rangedLevel?: number;
+    magicLevel?: number;
+    attackBonusMelee?: number;
+    attackBonusMagic?: number;
+    attackBonusRanged?: number;
+    defenceStab?: number;
+    defenceSlash?: number;
+    defenceCrush?: number;
+    defenceMagic?: number;
+    defenceRanged?: number;
+    aggressive?: boolean;
+    attackable?: boolean;
+    poisonous?: boolean;
+    venomous?: boolean;
+    immunePoison?: boolean;
+    immuneVenom?: boolean;
+    slayerLevel?: number;
+    walkRadius?: number;
 };
 
 /** Words that make an animation a poor default for its role (`dragon_attack_special`). */
@@ -230,6 +256,86 @@ export class NpcDefinitionLoader extends DefinitionLoader {
                 // Accepted as before, but no combat method reads it: the NPC still attacks in melee.
                 console.warn(`[npc-definitions] custom npc ${id}: attackType "${style}" has no combat style of its own; it attacks in melee (use "magic" or "ranged")`);
             }
+        }
+    }
+
+    /**
+     * Applies user-authored regular NPC gameplay overrides (`edited: true` entries in
+     * `npc-combat-defs.json`) on top of cache + dump defaults. Untouched entries are ignored.
+     */
+    public static applyEditedCombat(definition: NpcDefinition, entry?: CombatAnimation): void {
+        if (!entry || entry.edited !== true) return;
+        const target = definition as any;
+        if (typeof entry.examine === "string") target.examine = entry.examine;
+        if (Number.isInteger(entry.combatLevel) && entry.combatLevel! >= 0 && entry.combatLevel! <= 2000) {
+            target.combatLevel = entry.combatLevel;
+        }
+        if (Number.isInteger(entry.hitpoints) && entry.hitpoints! >= 1 && entry.hitpoints! <= 100000) {
+            target.hitpoints = entry.hitpoints;
+        }
+        if (Number.isInteger(entry.maxHit) && entry.maxHit! >= 0 && entry.maxHit! <= 10000) {
+            target.maxHit = entry.maxHit;
+        }
+        if (Number.isInteger(entry.attackSpeed) && entry.attackSpeed! >= 1 && entry.attackSpeed! <= 100) {
+            target.attackSpeed = entry.attackSpeed;
+        }
+        if (typeof entry.attackType === "string") {
+            const style = entry.attackType.trim().toLowerCase();
+            if (["crush", "slash", "stab", "melee", "ranged", "magic", "fire", "water", "earth", "air", "dragonfire"].includes(style)) {
+                target.attackType = NpcDefinitionLoader.resolveAttackType([style]);
+                target.attackStyle = style;
+                target.meleeAttackStyle = NpcDefinitionLoader.meleeAttackStyle([style]);
+            }
+        }
+        const levels = definition.getStats().slice();
+        let statsChanged = false;
+        for (const [index, value] of [
+            [0, entry.attackLevel],
+            [1, entry.strengthLevel],
+            [2, entry.defenceLevel],
+            [3, entry.rangedLevel],
+            [4, entry.magicLevel],
+            [5, entry.attackBonusMelee],
+            [7, entry.attackBonusMagic],
+            [9, entry.attackBonusRanged],
+            [10, entry.defenceStab],
+            [11, entry.defenceSlash],
+            [12, entry.defenceCrush],
+            [13, entry.defenceMagic],
+            [14, entry.defenceRanged],
+        ] as const) {
+            if (Number.isFinite(value)) {
+                levels[index] = Math.trunc(value as number);
+                statsChanged = true;
+            }
+        }
+        if (statsChanged) target.stats = levels;
+        for (const key of ["aggressive", "attackable", "poisonous", "venomous", "immunePoison", "immuneVenom"] as const) {
+            if (typeof entry[key] === "boolean") target[key] = entry[key];
+        }
+        if (Number.isInteger(entry.slayerLevel) && entry.slayerLevel! >= 0 && entry.slayerLevel! <= 120) {
+            target.slayerLevel = entry.slayerLevel;
+        }
+        if (Number.isInteger(entry.walkRadius) && entry.walkRadius! >= 0 && entry.walkRadius! <= 50) {
+            target.walkRadius = entry.walkRadius;
+        }
+        if (Number.isInteger(entry.respawn) && entry.respawn! >= 0 && entry.respawn! <= 10000) {
+            definition.setRespawn(entry.respawn!);
+        }
+        if (Number.isInteger(entry.huntRange) && entry.huntRange! >= 1 && entry.huntRange! <= 50) {
+            definition.setHuntRange(entry.huntRange!);
+        }
+        if (Number.isInteger(entry.attackRange) && entry.attackRange! >= 1 && entry.attackRange! <= 30) {
+            definition.setAttackRange(entry.attackRange!);
+        }
+        if (entry.blockWalk === "none" || entry.blockWalk === "all") {
+            definition.setBlockWalk(entry.blockWalk);
+        }
+        if (entry.anims) {
+            if (Number.isInteger(entry.anims.attack)) target.attackAnim = entry.anims.attack;
+            if (Number.isInteger(entry.anims.block)) target.defenceAnim = entry.anims.block;
+            if (Number.isInteger(entry.anims.death)) target.deathAnim = entry.anims.death;
+            if (entry.anims.spawn === null || Number.isInteger(entry.anims.spawn)) target.spawnAnim = entry.anims.spawn;
         }
     }
 
@@ -607,6 +713,7 @@ export class NpcDefinitionLoader extends DefinitionLoader {
                 if (definition.deathTicks !== 2) sequenceDeathTicks++;
             }
             NpcDefinitionLoader.applyCustomCombat(id, definition, animationFile.npcs?.[key]);
+            NpcDefinitionLoader.applyEditedCombat(definition, animationFile.npcs?.[key]);
         }
         (mismatched > 0 ? console.warn : console.debug)(
             `[npc-definitions] cache-backed; configured stats applied=${applied}, mismatched=${mismatched}, ` +

@@ -294,6 +294,22 @@ function applyCustomDrops(dump, custom) {
       }
     }
   }
+  for (const [npcId, mapping] of Object.entries(custom.npcs ?? {})) {
+    if (npcId === "$comment" || !mapping || typeof mapping !== "object" || Array.isArray(mapping)) continue;
+    const tables = Array.isArray(mapping.tables)
+      ? mapping.tables.filter((ref) => typeof ref === "string" && ref.trim())
+      : [];
+    if (tables.length === 0) {
+      delete dump.npcs[npcId];
+      continue;
+    }
+    dump.npcs[npcId] = {
+      ...(dump.npcs[npcId] ?? {}),
+      npc_id: Number(npcId),
+      ...(typeof mapping.name === "string" && mapping.name.trim() ? { name: mapping.name.trim() } : {}),
+      tables,
+    };
+  }
 }
 
 /**
@@ -542,11 +558,13 @@ function loadDrops() {
   }
   const subtables = readJson(SUBTABLES_FILE) || {};
   const overrides = readJson(OVERRIDES_FILE) || {};
-  applyCustomDrops(dump, readJson(CUSTOM_FILE) || {});
+  const custom = readJson(CUSTOM_FILE) || {};
+  applyCustomDrops(dump, custom);
   applyOverrides(dump, subtables, overrides);
-  bossNpcIds = new Set(
-    Object.keys(overrides.bossNpcs ?? {}).map(Number).filter(Number.isInteger),
-  );
+  bossNpcIds = new Set([
+    ...Object.keys(overrides.bossNpcs ?? {}),
+    ...Object.keys(custom.bossNpcs ?? {}),
+  ].map(Number).filter(Number.isInteger));
   applyWikiCorrections(tableById);
 
   // The source gives no distribution for these rows; keep this assumption visible.
@@ -1450,6 +1468,13 @@ module.exports = {
     api.onCustomEvent("npc-drops:place", placeRolled);
     api.onCustomEvent("npc-drops:ground-options", groundOptions);
     api.onCustomEvent("npc-drops:report", reportRolled);
+    api.onCustomEvent("cache-editor:npc-drops-saved", () => {
+      try {
+        stats = loadDrops();
+      } catch (error) {
+        console.error("[NpcDrops] live reload after cache-editor save failed", error);
+      }
+    });
 
     api.onNpcDeath(({ killer, npc, npcId, damagers }) => {
       if (!killer || !npc) {

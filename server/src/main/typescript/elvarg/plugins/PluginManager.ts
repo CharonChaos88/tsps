@@ -2888,6 +2888,7 @@ export class PluginManager {
       CustomInterfaceRegistry,
       ShopManager: require("../game/model/container/shop/ShopManager").ShopManager,
       ShopDefinition: require("../game/definition/ShopDefinition").ShopDefinition,
+      ShopDefinitionLoader: require("../game/definition/loader/impl/ShopDefinitionLoader").ShopDefinitionLoader,
       MultiChatboxPrompt: require("../game/model/menu/MultiChatboxPrompt").MultiChatboxPrompt,
       ChatPacketListener: require("../net/packet/impl/ChatPacketListener").ChatPacketListener,
       TradeState: require("../game/content/Trading").TradeState,

@@ -224,6 +224,7 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
     const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
     const savedItemPosts: any[] = [];
     const savedRegularPosts: any[] = [];
+    const savedRegularNpcPosts: any[] = [];
     const forbiddenPosts: string[] = [];
     const searchRequests: Array<{ text: string; kind: string | null; baseOnly: string | null }> = [];
     let libraryModelRequested = "";
@@ -275,6 +276,38 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
                 if (url.pathname === "/custom-npcs") {
                     return Promise.resolve(response({ npcs: [], revision: "npcs-rev-1" })) as Promise<Response>;
                 }
+                if (url.pathname === "/npc-gameplay") {
+                    if (init?.method === "POST") {
+                        const body = JSON.parse(String(init.body));
+                        savedRegularNpcPosts.push(body);
+                        return Promise.resolve(response({
+                            saved: { ...body.npc, name: "Goblin", edited: true },
+                            live: { ...body.npc, name: "Goblin" },
+                            edited: [{ id: body.npc.id, name: "Goblin", combatLevel: body.npc.combatLevel, hitpoints: body.npc.hitpoints, maxHit: body.npc.maxHit, edited: true }],
+                            appliedLive: true,
+                        })) as Promise<Response>;
+                    }
+                    const idParam = url.searchParams.get("id");
+                    if (idParam) {
+                        return Promise.resolve(response({
+                            id: Number(idParam),
+                            edited: false,
+                            row: { name: "Goblin", anims: { attack: 6185, block: 6183, death: 6182 } },
+                            live: {
+                                id: Number(idParam), name: "Goblin", examine: "An ugly green creature.",
+                                combatLevel: 2, hitpoints: 5, maxHit: 1, attackSpeed: 4, attackType: "MELEE",
+                                attackLevel: 1, strengthLevel: 1, defenceLevel: 1, rangedLevel: 1, magicLevel: 1,
+                                attackBonusMelee: 0, attackBonusMagic: 0, attackBonusRanged: 0,
+                                defenceStab: 0, defenceSlash: 0, defenceCrush: 0, defenceMagic: 0, defenceRanged: 0,
+                                aggressive: false, attackable: true, poisonous: false, venomous: false,
+                                immunePoison: false, immuneVenom: false, slayerLevel: 0,
+                                respawn: 25, walkRadius: 3, huntRange: 3, attackRange: 0,
+                                anims: { attack: 6185, block: 6183, death: 6182 },
+                            },
+                        })) as Promise<Response>;
+                    }
+                    return Promise.resolve(response({ edited: [] })) as Promise<Response>;
+                }
                 if (url.pathname === "/item-gameplay") {
                     if (init?.method === "POST") {
                         const body = JSON.parse(String(init.body));
@@ -321,7 +354,14 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
                     ] })) as Promise<Response>;
                 }
                 if (url.pathname === "/api/cache-inspect") {
+                    const reqKind = url.searchParams.get("kind");
                     const id = Number(url.searchParams.get("id") ?? 4151);
+                    if (reqKind === "npc") {
+                        return Promise.resolve(response({
+                            kind: "npc", id, exists: true, name: "Goblin",
+                            values: { name: "Goblin", modelIds: [24425], combatLevel: 2, size: 1, idleSeqId: 6181, actions: [null, "Attack", null, null, null] },
+                        })) as Promise<Response>;
+                    }
                     if (id === 385) {
                         return Promise.resolve(response({
                             kind: "item", id: 385, exists: true, name: "Shark",
@@ -358,6 +398,9 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
                     const reqKind = url.searchParams.get("kind");
                     const reqText = url.searchParams.get("text") ?? "";
                     searchRequests.push({ text: reqText, kind: reqKind, baseOnly: url.searchParams.get("baseOnly") });
+                    if (reqKind === "npc") {
+                        return Promise.resolve(response({ hits: [{ kind: "npc", id: 655, name: "Goblin" }] })) as Promise<Response>;
+                    }
                     if (reqKind !== "item") return Promise.resolve(response({ hits: [] })) as Promise<Response>;
                     if (reqText.toLowerCase().includes("shark")) {
                         return Promise.resolve(response({ hits: [{ kind: "item", id: 385, name: "Shark", category: "consumable", hasStats: false }] })) as Promise<Response>;
@@ -559,6 +602,34 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
         const sharkBonusInputs = [...document.querySelectorAll<HTMLInputElement>(".maker-bonuses-disabled input[type='number']")];
         assert.equal(sharkBonusInputs.length, 14, "Shark has 14 bonuses disabled because it has no combat stats");
         assert.ok(sharkBonusInputs.every((input) => input.disabled));
+
+        // Switch to NPC Maker -> Regular NPCs mode, search Goblin, edit combat stats & save to npc-combat-defs.json
+        await React.act(async () => { findButton("NPC Maker").click(); await tick(); });
+        await React.act(async () => { findButton("Regular NPCs").click(); await tick(); });
+        const regularNpcInput = document.querySelector<HTMLInputElement>('input[aria-label="Search regular OSRS NPC by name or ID"]');
+        assert.ok(regularNpcInput, "Regular NPCs search input renders");
+        await React.act(async () => {
+            Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(regularNpcInput, "Goblin");
+            regularNpcInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+            await new Promise<void>((resolve) => setTimeout(resolve, 260));
+        });
+        assert.ok(
+            searchRequests.some((req) => req.kind === "npc" && req.text === "Goblin" && req.baseOnly === "1"),
+            "Regular NPCs search sends text and kind=npc in the right query parameters",
+        );
+        const editGoblinBtn = Array.from(document.querySelectorAll<HTMLButtonElement>(".cache-editor-base-result"))
+            .find((el) => el.textContent?.includes("Goblin"));
+        assert.ok(editGoblinBtn, "Regular NPCs auto-search lists Goblin");
+        await React.act(async () => { editGoblinBtn.click(); await tick(); });
+        await React.act(async () => { findButton("Demi-boss (Lv 180)").click(); await tick(); });
+        await React.act(async () => { findButton("Save to npc-combat-defs.json").click(); await tick(); });
+        assert.equal(savedRegularNpcPosts.length, 1, "posted regular NPC edit strictly to POST /npc-gameplay");
+        assert.equal(savedRegularNpcPosts[0].npc.id, 655);
+        assert.equal(savedRegularNpcPosts[0].npc.combatLevel, 180);
+        assert.equal(savedRegularNpcPosts[0].npc.hitpoints, 250);
+        assert.equal(savedRegularNpcPosts[0].npc.maxHit, 24);
+        assert.deepEqual(savedRegularNpcPosts[0].npc.anims, { attack: 6185, block: 6183, death: 6182 });
+        assert.deepEqual(forbiddenPosts, [], "regular NPC editing never writes /definitions or /assets");
     } finally {
         try { if (root && React) await React.act(async () => root!.unmount()); }
         finally {

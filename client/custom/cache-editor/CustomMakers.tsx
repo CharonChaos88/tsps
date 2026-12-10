@@ -22,14 +22,16 @@ import {
     type CustomItemJsonRow, type CustomNpcJsonRow,
     type EquipmentSlotKey, type ItemCategory, type ItemCopyGroup, type ItemMakerDraft, type ModelSlotRef,
     type NpcCopyGroup, type NpcMakerDraft, type RegularItemGameplayRow, type RegularItemSummary,
+    type RegularNpcGameplayRow, type RegularNpcSummary,
     type ServerItemGameplay, type ServerNpcGameplay,
     type WeaponBoostSkill, type WeaponBoostStyle, type WeaponBurnSeverity, type WeaponDrainSkill,
     type WeaponEffect, type WeaponEffectType, type WeaponPoisonTier, type WeaponTargetCategory,
     buildCustomItemJsonPayload, buildCustomNpcJsonPayload, buildRegularItemGameplayPayload,
+    buildRegularNpcGameplayPayload,
     classifyItemDraft, copyItemGameplayGroup, copyNpcGameplayGroup, createBlankItemDraft,
     createBlankNpcDraft, createDefaultWeaponEffect, defaultInventoryActionsForSlot, duplicateItemDraft,
     duplicateNpcDraft, formatModelSlotRef, hasEquipmentStats, hydrateItemDraft, hydrateItemFromCustomRow,
-    hydrateNpcDraft, hydrateNpcFromCustomRow, hydrateRegularItemDraft, isWeaponDraft, pendingLibraryPaths,
+    hydrateNpcDraft, hydrateNpcFromCustomRow, hydrateRegularItemDraft, hydrateRegularNpcDraft, isWeaponDraft, pendingLibraryPaths,
     summarizeWeaponEffect,
 } from "./MakerModel";
 
@@ -225,6 +227,14 @@ export function CustomMakers({
     const [regularHits, setRegularHits] = useState<SearchHit[]>([]);
     const [regularBusy, setRegularBusy] = useState(false);
     const regularSearchGen = useRef(0);
+
+    const [npcScope, setNpcScope] = useState<"custom" | "regular">("custom");
+    const [editedRegularNpcs, setEditedRegularNpcs] = useState<RegularNpcSummary[]>([]);
+    const [regularNpcLoaded, setRegularNpcLoaded] = useState(false);
+    const [regularNpcQuery, setRegularNpcQuery] = useState("");
+    const [regularNpcHits, setRegularNpcHits] = useState<SearchHit[]>([]);
+    const [regularNpcBusy, setRegularNpcBusy] = useState(false);
+    const regularNpcSearchGen = useRef(0);
     const [weaponInterfaces, setWeaponInterfaces] = useState<string[]>([]);
     const [specialWeapons, setSpecialWeapons] = useState<SpecialWeaponRow[]>([]);
     const [specialWeaponsLoaded, setSpecialWeaponsLoaded] = useState(false);
@@ -275,7 +285,9 @@ export function CustomMakers({
 
     // Ensure valid tab when switching between NPC Maker and Item Maker.
     useEffect(() => {
-        if (kind === "npc" && (activeTab === "special" || activeTab === "effects")) setActiveTab("models");
+        if (kind === "npc" && (activeTab === "special" || activeTab === "effects")) setActiveTab(npcScope === "regular" ? "gameplay" : "models");
+        if (kind === "npc" && npcScope === "regular" && (activeTab === "models" || activeTab === "recolors")) setActiveTab("gameplay");
+        if (kind === "item" && itemScope === "regular" && (activeTab === "models" || activeTab === "recolors")) setActiveTab("gameplay");
         setBaseQuery("");
         setBaseHits([]);
         setCopyQuery("");
@@ -338,7 +350,7 @@ export function CustomMakers({
     useEffect(() => {
         let cancelled = false;
         void (async () => {
-            const [itemsBody, npcsBody, regularBody] = await Promise.all([
+            const [itemsBody, npcsBody, regularBody, regularNpcBody] = await Promise.all([
                 authoring
                     ? callAuthoring("/custom-items").catch(() => null)
                     : (contentBase ? fetchContent("/api/custom-items").then((items) => ({ items: Array.isArray(items) ? items : [] })).catch(() => null) : Promise.resolve(null)),
@@ -348,6 +360,9 @@ export function CustomMakers({
                 authoring
                     ? callAuthoring("/item-gameplay").catch(() => null)
                     : Promise.resolve(null),
+                authoring
+                    ? callAuthoring("/npc-gameplay").catch(() => null)
+                    : Promise.resolve(null),
             ]);
             if (cancelled) return;
             const itemsDoc: SavedItemsDoc = itemsBody && Array.isArray(itemsBody.items) ? itemsBody : { items: [] };
@@ -355,6 +370,7 @@ export function CustomMakers({
             setSavedItemsDoc(itemsDoc);
             setSavedNpcsDoc(npcsDoc);
             if (Array.isArray(regularBody?.edited)) setEditedRegularItems(regularBody.edited as RegularItemSummary[]);
+            if (Array.isArray(regularNpcBody?.edited)) setEditedRegularNpcs(regularNpcBody.edited as RegularNpcSummary[]);
             setItemDraft((current) => current.name || current.model ? current : createBlankItemDraft(computeNextFreeItemId(itemsDoc.items)));
             setNpcDraft((current) => current.name || current.modelIds.length ? current : createBlankNpcDraft(computeNextFreeNpcId(npcsDoc.npcs)));
             if (contentBase && !weaponInterfaces.length) {
@@ -578,6 +594,8 @@ export function CustomMakers({
                 ])
                 : [null, null];
             const loaded = hydrateNpcFromCustomRow(row, baseDef, baseGp, npcModelPathsById);
+            setNpcScope("custom");
+            setRegularNpcLoaded(false);
             if (asDuplicate) {
                 const nextId = computeNextFreeNpcId(savedNpcsDoc.npcs);
                 const copy = duplicateNpcDraft(loaded, nextId);
@@ -656,6 +674,67 @@ export function CustomMakers({
         return () => window.clearTimeout(timer);
     }, [itemScope, kind, regularQuery, searchRegularItems]);
 
+    const loadRegularNpc = useCallback(async (id: number) => {
+        setError(null);
+        try {
+            const [cacheDef, gameplayDoc] = await Promise.all([
+                fetchContent(inspectPath("npc", id)).catch(() => null),
+                authoring
+                    ? callAuthoring(`/npc-gameplay?id=${id}`).catch(() => null)
+                    : fetchContent(gameplayPath("npc", id)).then((gp) => (gp ? { live: gp, row: null } : null)).catch(() => null),
+            ]);
+            if (!cacheDef?.exists) throw new Error(`Regular NPC #${id} was not found in the OSRS cache`);
+            const live = (gameplayDoc?.live ?? null) as RegularNpcGameplayRow | null;
+            const stored = (gameplayDoc?.row ?? null) as RegularNpcGameplayRow | null;
+            const loaded = hydrateRegularNpcDraft(id, cacheDef as CacheDefinition, live, stored);
+            setNpcScope("regular");
+            setRegularNpcLoaded(true);
+            setNpcDraft(loaded);
+            setActiveTab((tab) => (tab === "models" || tab === "recolors" || tab === "effects" || tab === "special" ? "gameplay" : tab));
+            setSeqTarget((target) => (target === "attackAnim" || target === "blockAnim" || target === "deathAnim" ? target : "attackAnim"));
+            setPreviewResetKey((k) => k + 1);
+            setStatus(`Editing regular NPC #${id} (${loaded.name}) — saving overwrites its entry in npc-combat-defs.json and applies live.`);
+        } catch (failure) {
+            setError(String((failure as Error).message ?? failure));
+        }
+    }, [authoring, callAuthoring]);
+
+    const searchRegularNpcs = useCallback(async (needle = regularNpcQuery) => {
+        const text = needle.trim();
+        const gen = ++regularNpcSearchGen.current;
+        if (!text || !contentBase) {
+            setRegularNpcHits([]);
+            setRegularNpcBusy(false);
+            return;
+        }
+        setRegularNpcBusy(true);
+        try {
+            const body = await fetchContent(searchPath(text, "npc", 25, true));
+            if (regularNpcSearchGen.current === gen) setRegularNpcHits(Array.isArray(body?.hits) ? body.hits : []);
+        } catch (failure) {
+            if (regularNpcSearchGen.current === gen) {
+                setRegularNpcHits([]);
+                setError(String((failure as Error).message ?? failure));
+            }
+        } finally {
+            if (regularNpcSearchGen.current === gen) setRegularNpcBusy(false);
+        }
+    }, [contentBase, regularNpcQuery]);
+
+    // Auto-search regular OSRS NPCs as you type when in Regular NPCs mode.
+    useEffect(() => {
+        if (kind !== "npc" || npcScope !== "regular") return;
+        const text = regularNpcQuery.trim();
+        if (!text) {
+            regularNpcSearchGen.current++;
+            setRegularNpcHits([]);
+            setRegularNpcBusy(false);
+            return;
+        }
+        const timer = window.setTimeout(() => void searchRegularNpcs(text), 180);
+        return () => window.clearTimeout(timer);
+    }, [kind, npcScope, regularNpcQuery, searchRegularNpcs]);
+
     const duplicateCurrentDraft = useCallback(() => {
         setError(null);
         if (kind === "item") {
@@ -675,11 +754,23 @@ export function CustomMakers({
             setItemDraft((current) => duplicateItemDraft(current, nextId));
             setStatus(`Duplicated current item as new #${nextId} — click Save custom item to add it to custom-items.json.`);
         } else {
-            const nextId = Math.max(computeNextFreeNpcId(savedNpcsDoc.npcs), npcDraft.id + 1);
+            const nextId = Math.max(computeNextFreeNpcId(savedNpcsDoc.npcs), npcScope === "regular" ? 50000 : npcDraft.id + 1);
+            if (npcScope === "regular") {
+                setNpcScope("custom");
+                setRegularNpcLoaded(false);
+                setNpcDraft((current) => ({
+                    ...duplicateNpcDraft(current, nextId),
+                    baseId: current.id,
+                    baseName: current.name,
+                    name: `${current.name || `NPC ${current.id}`} (custom)`,
+                }));
+                setStatus(`Created custom NPC #${nextId} from regular NPC #${npcDraft.id} — click Save custom NPC to add it to custom-npcs.json.`);
+                return;
+            }
             setNpcDraft((current) => duplicateNpcDraft(current, nextId));
             setStatus(`Duplicated current NPC as new #${nextId} — click Save custom NPC to add it to custom-npcs.json.`);
         }
-    }, [computeNextFreeItemId, computeNextFreeNpcId, itemDraft.id, itemScope, kind, npcDraft.id, savedItemsDoc.items, savedNpcsDoc.npcs]);
+    }, [computeNextFreeItemId, computeNextFreeNpcId, itemDraft.id, itemScope, kind, npcDraft.id, npcScope, savedItemsDoc.items, savedNpcsDoc.npcs]);
 
     const deleteSavedEntry = useCallback(async (id: number, labelName: string) => {
         const fileName = kind === "item" ? "custom-items.json" : "custom-npcs.json";
@@ -703,6 +794,8 @@ export function CustomMakers({
 
     const startNewBlank = useCallback(() => {
         if (kind === "npc") {
+            setNpcScope("custom");
+            setRegularNpcLoaded(false);
             const nextId = computeNextFreeNpcId(savedNpcsDoc.npcs);
             setNpcDraft(createBlankNpcDraft(nextId));
             setStatus(`Started new custom NPC #${nextId} (adds to custom-npcs.json)`);
@@ -959,7 +1052,7 @@ export function CustomMakers({
         setError(null);
     };
 
-    /** Strictly writes `custom-items.json` (custom items), `item-gameplay.json` (regular items), or `custom-npcs.json` (NPCs). */
+    /** Strictly writes `custom-items.json`, `item-gameplay.json`, `custom-npcs.json`, or `npc-combat-defs.json`. */
     const saveMaker = useCallback(async () => {
         setSaving(true);
         setError(null);
@@ -986,6 +1079,16 @@ export function CustomMakers({
                 const assignedModels = Object.entries(result.saved?.models ?? {}).map(([id, file]) => `${file} → #${id}`);
                 const modelNote = assignedModels.length ? ` (models: ${assignedModels.join(", ")})` : "";
                 setStatus(`${existed ? "Overwrote" : "Added"} custom item #${payload.id} (${String(payload.objType.name)}) in custom-items.json${modelNote} — restart the server to apply in-game.`);
+            } else if (kind === "npc" && npcScope === "regular") {
+                if (!regularNpcLoaded) throw new Error("Select a regular OSRS NPC from the sidebar first");
+                const payload = buildRegularNpcGameplayPayload(npcDraft);
+                const result = await callAuthoring("/npc-gameplay", { npc: payload }) as {
+                    saved?: RegularNpcGameplayRow;
+                    edited?: RegularNpcSummary[];
+                    appliedLive?: boolean;
+                };
+                if (Array.isArray(result.edited)) setEditedRegularNpcs(result.edited);
+                setStatus(`Overwrote regular NPC #${payload.id} (${npcDraft.name}) in npc-combat-defs.json${result.appliedLive ? " — combat stats and animations applied live!" : "."}`);
             } else {
                 const latest = await callAuthoring("/custom-npcs") as SavedNpcsDoc;
                 const existed = latest.npcs.some((entry) => entry.id === npcDraft.id);
@@ -1005,7 +1108,7 @@ export function CustomMakers({
         } finally {
             setSaving(false);
         }
-    }, [callAuthoring, itemDraft, itemScope, kind, npcDraft, onSaved, regularItemLoaded]);
+    }, [callAuthoring, itemDraft, itemScope, kind, npcDraft, npcScope, onSaved, regularItemLoaded, regularNpcLoaded]);
 
     const savedSidebarEntries = useMemo(() => {
         if (kind === "item") {
@@ -1203,6 +1306,7 @@ export function CustomMakers({
     );
 
     const isEditingRegularItem = kind === "item" && itemScope === "regular";
+    const isEditingRegularNpc = kind === "npc" && npcScope === "regular";
     const itemCategory = useMemo(() => classifyItemDraft(itemDraft), [itemDraft]);
     const isItemWeapon = itemCategory === "weapon";
     const itemHasStats = useMemo(() => hasEquipmentStats(itemDraft.bonuses), [itemDraft.bonuses]);
@@ -1253,7 +1357,39 @@ export function CustomMakers({
                         Regular Items
                     </button>
                 </div>
-            ) : null}
+            ) : (
+                <div className="maker-scope-tabs" role="tablist" aria-label="NPC Maker storage target">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={npcScope === "custom"}
+                        className={`maker-scope-tab ${npcScope === "custom" ? "is-selected" : ""}`}
+                        onClick={() => {
+                            if (npcScope !== "custom") {
+                                setNpcScope("custom");
+                                setRegularNpcLoaded(false);
+                                const nextId = computeNextFreeNpcId(savedNpcsDoc.npcs);
+                                setNpcDraft(createBlankNpcDraft(nextId));
+                            }
+                        }}
+                    >
+                        Custom NPCs
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={npcScope === "regular"}
+                        className={`maker-scope-tab ${npcScope === "regular" ? "is-selected" : ""}`}
+                        onClick={() => {
+                            setNpcScope("regular");
+                            if (activeTab === "models" || activeTab === "recolors") setActiveTab("gameplay");
+                            setSeqTarget((target) => (target === "attackAnim" || target === "blockAnim" || target === "deathAnim" ? target : "attackAnim"));
+                        }}
+                    >
+                        Regular NPCs
+                    </button>
+                </div>
+            )}
 
             {isEditingRegularItem ? (
                 <>
@@ -1314,6 +1450,65 @@ export function CustomMakers({
                         ))}
                         {editedRegularItems.length === 0 ? (
                             <div className="cache-editor-empty-list">No regular items edited in item-gameplay.json yet. Search above to pick one.</div>
+                        ) : null}
+                    </div>
+                </>
+            ) : isEditingRegularNpc ? (
+                <>
+                    <div className="cache-editor-section-heading cache-editor-definitions-heading">
+                        <div>
+                            <span className="cache-editor-eyebrow">NPC-COMBAT-DEFS.JSON</span>
+                            <strong>Edit regular OSRS NPCs</strong>
+                        </div>
+                    </div>
+
+                    <div className="maker-base-box">
+                        <span className="cache-editor-eyebrow">FIND REGULAR NPC</span>
+                        <p className="cache-editor-help">
+                            Search any OSRS NPC by name or ID to edit its combat level, HP, max hit, attack style, stats, bonuses, examine text, and combat animations. Changes overwrite <code>npc-combat-defs.json</code> and apply live.
+                        </p>
+                        <div className="cache-editor-inline-control">
+                            <input
+                                type="search"
+                                aria-label="Search regular OSRS NPC by name or ID"
+                                placeholder="Type NPC name or ID (e.g. Goblin, Chaos Elemental, 2054)…"
+                                value={regularNpcQuery}
+                                onChange={(event) => setRegularNpcQuery(event.target.value)}
+                                onKeyDown={(event) => { if (event.key === "Enter") void searchRegularNpcs(); }}
+                                style={{ flex: 1 }}
+                            />
+                            {regularNpcBusy ? <span className="maker-search-spinner" aria-live="polite">Searching…</span> : null}
+                        </div>
+                        {regularNpcHits.length > 0 ? (
+                            <div className="maker-base-hits">
+                                {regularNpcHits.map((hit) => (
+                                    <button type="button" key={`regular-npc:${hit.id}`} className="cache-editor-base-result" onClick={() => void loadRegularNpc(hit.id)}>
+                                        <span className="cache-editor-result-id">#{hit.id}</span>
+                                        <span className="cache-editor-result-name">{hit.name ?? "Unnamed"}</span>
+                                        <span className="cache-editor-base-result-action">Edit</span>
+                                    </button>
+                                ))}
+                            </div>
+                        ) : regularNpcQuery.trim() && !regularNpcBusy ? (
+                            <div className="cache-editor-empty-list">No regular NPCs match &ldquo;{regularNpcQuery.trim()}&rdquo;.</div>
+                        ) : null}
+                    </div>
+
+                    <div className="maker-saved-list">
+                        <div className="maker-sidebar-subhead">
+                            <span className="cache-editor-eyebrow">EDITED IN NPC-COMBAT-DEFS.JSON ({editedRegularNpcs.length})</span>
+                        </div>
+                        {editedRegularNpcs.map((entry) => (
+                            <div key={entry.id} className={`maker-saved-row ${regularNpcLoaded && activeId === entry.id ? "is-selected" : ""}`}>
+                                <button type="button" className="maker-saved-row-main" onClick={() => void loadRegularNpc(entry.id)}>
+                                    <span className="cache-editor-result-id">#{entry.id}</span>
+                                    <span className="cache-editor-result-name">{entry.name}</span>
+                                    {entry.combatLevel !== undefined ? <span className="maker-tab-badge">Lv {entry.combatLevel}</span> : null}
+                                </button>
+                            </div>
+                        ))}
+                        {editedRegularNpcs.length === 0 ? (
+                            <div className="cache-editor-empty-list">No regular NPCs edited in npc-combat-defs.json yet. Search above to pick one.</div>
                         ) : null}
                     </div>
                 </>
@@ -1453,12 +1648,17 @@ export function CustomMakers({
                 { id: "secondary", label: "Value & Camera" },
                 { id: "recolors", label: "Recolors", ...(activeRecolorCount > 0 ? { badge: String(activeRecolorCount) } : {}) },
             ])
-        : [
-            { id: "models", label: "Models & Identity" },
-            { id: "gameplay", label: "Combat & Stats" },
-            { id: "secondary", label: "Animations" },
-            { id: "recolors", label: "Recolors", ...(activeRecolorCount > 0 ? { badge: String(activeRecolorCount) } : {}) },
-        ];
+        : (isEditingRegularNpc
+            ? [
+                { id: "gameplay", label: "Combat & Stats" },
+                { id: "secondary", label: "Combat Animations" },
+            ]
+            : [
+                { id: "models", label: "Models & Identity" },
+                { id: "gameplay", label: "Combat & Stats" },
+                { id: "secondary", label: "Animations" },
+                { id: "recolors", label: "Recolors", ...(activeRecolorCount > 0 ? { badge: String(activeRecolorCount) } : {}) },
+            ]);
 
     return (
         <div className={`maker-workspace ${sidebarHost ? "is-portaled" : ""}`}>
@@ -1468,7 +1668,11 @@ export function CustomMakers({
                 <div className="cache-editor-detail-header">
                     <div className="cache-editor-current-definition">
                         <span className="cache-editor-eyebrow">
-                            {isEditingRegularItem ? "REGULAR OSRS ITEM (ITEM-GAMEPLAY.JSON)" : kind === "npc" ? "CUSTOM NPC" : "CUSTOM ITEM"}
+                            {isEditingRegularItem
+                                ? "REGULAR OSRS ITEM (ITEM-GAMEPLAY.JSON)"
+                                : isEditingRegularNpc
+                                    ? "REGULAR OSRS NPC (NPC-COMBAT-DEFS.JSON)"
+                                    : kind === "npc" ? "CUSTOM NPC" : "CUSTOM ITEM"}
                         </span>
                         <div className="maker-header-title-row">
                             {kind === "item" && (!isEditingRegularItem || regularItemLoaded) ? (
@@ -1481,19 +1685,31 @@ export function CustomMakers({
                                     size={28}
                                 />
                             ) : null}
-                            <strong>{isEditingRegularItem ? (regularItemLoaded ? activeName : "Select a regular item to edit") : (activeName || `New custom ${kind}`)}</strong>
+                            <strong>
+                                {isEditingRegularItem
+                                    ? (regularItemLoaded ? activeName : "Select a regular item to edit")
+                                    : isEditingRegularNpc
+                                        ? (regularNpcLoaded ? activeName : "Select a regular NPC to edit")
+                                        : (activeName || `New custom ${kind}`)}
+                            </strong>
                             {kind === "item" && (!isEditingRegularItem || regularItemLoaded) ? renderCategoryPill(itemCategory) : null}
                         </div>
                         <span className="cache-editor-definition-meta">
                             {isEditingRegularItem
                                 ? (regularItemLoaded ? `Regular item · ID ${activeId} · overwrites item-gameplay.json (cache models stay untouched)` : "Search by name or ID in the sidebar to edit any OSRS item")
-                                : `${kind} · ID ${activeId}${activeBaseId !== null ? ` · based on #${activeBaseId} (${activeBaseName ?? "cache"})` : " · blank defaults"}`}
+                                : isEditingRegularNpc
+                                    ? (regularNpcLoaded ? `Regular NPC · ID ${activeId} · overwrites npc-combat-defs.json (cache models stay untouched)` : "Search by name or ID in the sidebar to edit any OSRS NPC")
+                                    : `${kind} · ID ${activeId}${activeBaseId !== null ? ` · based on #${activeBaseId} (${activeBaseName ?? "cache"})` : " · blank defaults"}`}
                         </span>
                     </div>
                     <div className="maker-header-actions">
                         {isEditingRegularItem ? (
                             <button type="button" className="cache-editor-secondary-button" disabled={!regularItemLoaded} onClick={duplicateCurrentDraft}>
                                 Duplicate as custom item
+                            </button>
+                        ) : isEditingRegularNpc ? (
+                            <button type="button" className="cache-editor-secondary-button" disabled={!regularNpcLoaded} onClick={duplicateCurrentDraft}>
+                                Duplicate as custom NPC
                             </button>
                         ) : (
                             <>
@@ -1706,6 +1922,16 @@ export function CustomMakers({
 
                             {kind === "npc" && activeTab === "gameplay" ? (
                                 <div className="maker-stack">
+                                    {isEditingRegularNpc ? (
+                                        <section className="maker-card">
+                                            <h3>Examine text</h3>
+                                            <label className="maker-field">
+                                                <span>Examine</span>
+                                                <input value={npcDraft.desc} maxLength={200} placeholder="Examine text for this NPC…" onChange={(e) => setNpcDraft((c) => ({ ...c, desc: e.target.value }))} />
+                                            </label>
+                                        </section>
+                                    ) : null}
+
                                     <section className="maker-card">
                                         <h3>Combat presets</h3>
                                         <div className="maker-chip-row">
@@ -1745,21 +1971,44 @@ export function CustomMakers({
                                         </div>
                                     </section>
 
+                                    {isEditingRegularNpc ? (
+                                        <section className="maker-card">
+                                            <h3>Attack & defence bonuses</h3>
+                                            <div className="maker-grid-4">
+                                                <label className="maker-field"><span>Melee accuracy</span><input type="number" min={-1000} max={5000} value={npcDraft.attackBonusMelee} onChange={(e) => setNpcDraft((c) => ({ ...c, attackBonusMelee: Number(e.target.value) }))} /></label>
+                                                <label className="maker-field"><span>Magic accuracy</span><input type="number" min={-1000} max={5000} value={npcDraft.attackBonusMagic} onChange={(e) => setNpcDraft((c) => ({ ...c, attackBonusMagic: Number(e.target.value) }))} /></label>
+                                                <label className="maker-field"><span>Ranged accuracy</span><input type="number" min={-1000} max={5000} value={npcDraft.attackBonusRanged} onChange={(e) => setNpcDraft((c) => ({ ...c, attackBonusRanged: Number(e.target.value) }))} /></label>
+                                                <label className="maker-field"><span>Slayer requirement</span><input type="number" min={0} max={120} value={npcDraft.slayerLevel} onChange={(e) => setNpcDraft((c) => ({ ...c, slayerLevel: Number(e.target.value) }))} /></label>
+                                            </div>
+                                            <div className="maker-grid-5" style={{ marginTop: 8 }}>
+                                                <label className="maker-field"><span>Stab def</span><input type="number" min={-1000} max={5000} value={npcDraft.defenceStab} onChange={(e) => setNpcDraft((c) => ({ ...c, defenceStab: Number(e.target.value) }))} /></label>
+                                                <label className="maker-field"><span>Slash def</span><input type="number" min={-1000} max={5000} value={npcDraft.defenceSlash} onChange={(e) => setNpcDraft((c) => ({ ...c, defenceSlash: Number(e.target.value) }))} /></label>
+                                                <label className="maker-field"><span>Crush def</span><input type="number" min={-1000} max={5000} value={npcDraft.defenceCrush} onChange={(e) => setNpcDraft((c) => ({ ...c, defenceCrush: Number(e.target.value) }))} /></label>
+                                                <label className="maker-field"><span>Magic def</span><input type="number" min={-1000} max={5000} value={npcDraft.defenceMagic} onChange={(e) => setNpcDraft((c) => ({ ...c, defenceMagic: Number(e.target.value) }))} /></label>
+                                                <label className="maker-field"><span>Ranged def</span><input type="number" min={-1000} max={5000} value={npcDraft.defenceRanged} onChange={(e) => setNpcDraft((c) => ({ ...c, defenceRanged: Number(e.target.value) }))} /></label>
+                                            </div>
+                                        </section>
+                                    ) : null}
+
                                     <section className="maker-card">
                                         <h3>Behaviour & timing</h3>
-                                        <div className="maker-grid-3">
+                                        <div className={isEditingRegularNpc ? "maker-grid-4" : "maker-grid-3"}>
                                             <label className="maker-field"><span>Respawn delay (ticks)</span><input type="number" min={0} max={10000} value={npcDraft.respawn} onChange={(e) => setNpcDraft((c) => ({ ...c, respawn: Number(e.target.value) }))} /></label>
                                             <label className="maker-field"><span>Wander radius (tiles)</span><input type="number" min={0} max={50} value={npcDraft.walkRadius} onChange={(e) => setNpcDraft((c) => ({ ...c, walkRadius: Number(e.target.value) }))} /></label>
                                             <label className="maker-field"><span>Hunt range (tiles)</span><input type="number" min={0} max={50} value={npcDraft.huntRange} onChange={(e) => setNpcDraft((c) => ({ ...c, huntRange: Number(e.target.value) }))} /></label>
+                                            {isEditingRegularNpc ? (
+                                                <label className="maker-field"><span>Attack range (0 = default)</span><input type="number" min={0} max={30} value={npcDraft.attackRange} onChange={(e) => setNpcDraft((c) => ({ ...c, attackRange: Number(e.target.value) }))} /></label>
+                                            ) : null}
                                         </div>
                                         <div className="maker-checks">
                                             {([
-                                                ["aggressive", "Aggressive"],
-                                                ["poisonous", "Inflicts poison"],
-                                                ["venomous", "Inflicts venom"],
-                                                ["immunePoison", "Immune to poison"],
-                                                ["immuneVenom", "Immune to venom"],
-                                            ] as const).map(([key, label]) => (
+                                                ...(isEditingRegularNpc ? [["attackable", "Attackable"] as const] : []),
+                                                ["aggressive", "Aggressive"] as const,
+                                                ["poisonous", "Inflicts poison"] as const,
+                                                ["venomous", "Inflicts venom"] as const,
+                                                ["immunePoison", "Immune to poison"] as const,
+                                                ["immuneVenom", "Immune to venom"] as const,
+                                            ]).map(([key, label]) => (
                                                 <label key={key} className="maker-check">
                                                     <input type="checkbox" checked={npcDraft[key]} onChange={(e) => setNpcDraft((c) => ({ ...c, [key]: e.target.checked }))} />
                                                     <span>{label}</span>
@@ -1782,11 +2031,9 @@ export function CustomMakers({
                                         {copyHits.length > 0 ? (
                                             <div className="maker-base-hits">
                                                 {copyHits.map((hit) => (
-                                                    <button type="button" key={hit.id} className="cache-editor-base-result maker-item-search-row" onClick={() => void applyCopyDonor(hit.id)}>
-                                                        <ItemIcon client={client} clientReady={clientReady} itemId={hit.id} size={24} />
+                                                    <button type="button" key={hit.id} className="cache-editor-base-result" onClick={() => void applyCopyDonor(hit.id)}>
                                                         <span className="cache-editor-result-id">#{hit.id}</span>
                                                         <span className="cache-editor-result-name">{hit.name ?? "Unnamed"}</span>
-                                                        {renderCategoryPill(hit.category)}
                                                         <span className="cache-editor-base-result-action">Copy group</span>
                                                     </button>
                                                 ))}
@@ -1799,18 +2046,25 @@ export function CustomMakers({
                             {kind === "npc" && activeTab === "secondary" ? (
                                 <div className="maker-stack">
                                     <section className="maker-card">
-                                        <h3>Movement & combat sequences</h3>
+                                        <h3>{isEditingRegularNpc ? "Server combat animations" : "Movement & combat sequences"}</h3>
+                                        {isEditingRegularNpc ? (
+                                            <p className="cache-editor-help">
+                                                Edit the server-side attack, block, and death animations written to <code>npc-combat-defs.json</code>. Movement sequences (idle/walk/run) come from the OSRS cache — use <em>Duplicate as custom NPC</em> to customize those.
+                                            </p>
+                                        ) : null}
                                         <div className="maker-grid-2">
                                             {([
-                                                ["idleSeqId", "Idle sequence", "idle"],
-                                                ["walkSeqId", "Walk sequence", "walk"],
-                                                ["runSeqId", "Run sequence", "run"],
-                                                ["turnLeftSeqId", "Turn left sequence", null],
-                                                ["turnRightSeqId", "Turn right sequence", null],
-                                                ["attackAnim", "Attack animation (server)", "attack"],
-                                                ["blockAnim", "Block animation (server)", "block"],
-                                                ["deathAnim", "Death animation (server)", "death"],
-                                            ] as const).map(([fieldKey, label, role]) => (
+                                                ...(!isEditingRegularNpc ? [
+                                                    ["idleSeqId", "Idle sequence", "idle"] as const,
+                                                    ["walkSeqId", "Walk sequence", "walk"] as const,
+                                                    ["runSeqId", "Run sequence", "run"] as const,
+                                                    ["turnLeftSeqId", "Turn left sequence", null] as const,
+                                                    ["turnRightSeqId", "Turn right sequence", null] as const,
+                                                ] : []),
+                                                ["attackAnim", "Attack animation (server)", "attack"] as const,
+                                                ["blockAnim", "Block animation (server)", "block"] as const,
+                                                ["deathAnim", "Death animation (server)", "death"] as const,
+                                            ]).map(([fieldKey, label, role]) => (
                                                 <div className="maker-field" key={fieldKey}>
                                                     <span>{label}</span>
                                                     <div className="cache-editor-inline-control">
@@ -1828,9 +2082,13 @@ export function CustomMakers({
                                         <h3>Search cache sequences</h3>
                                         <div className="cache-editor-inline-control">
                                             <select value={seqTarget} onChange={(e) => setSeqTarget(e.target.value as typeof seqTarget)}>
-                                                <option value="idleSeqId">Assign to Idle</option>
-                                                <option value="walkSeqId">Assign to Walk</option>
-                                                <option value="runSeqId">Assign to Run</option>
+                                                {!isEditingRegularNpc ? (
+                                                    <>
+                                                        <option value="idleSeqId">Assign to Idle</option>
+                                                        <option value="walkSeqId">Assign to Walk</option>
+                                                        <option value="runSeqId">Assign to Run</option>
+                                                    </>
+                                                ) : null}
                                                 <option value="attackAnim">Assign to Attack</option>
                                                 <option value="blockAnim">Assign to Block</option>
                                                 <option value="deathAnim">Assign to Death</option>
@@ -2856,28 +3114,45 @@ export function CustomMakers({
                         <strong>
                             {isEditingRegularItem
                                 ? (regularItemLoaded ? `Regular item #${activeId}` : "No regular item selected")
-                                : `Custom ${kind} #${activeId}`}
+                                : isEditingRegularNpc
+                                    ? (regularNpcLoaded ? `Regular NPC #${activeId}` : "No regular NPC selected")
+                                    : `Custom ${kind} #${activeId}`}
                         </strong>
                         <span>
                             {isEditingRegularItem
                                 ? "Overwrites this item's entry in server/data/definitions/item-gameplay.json and applies stats & weapon effects live."
-                                : kind === "item"
-                                    ? (savedItemsDoc.items.some((entry) => entry.id === activeId)
-                                        ? "Overwrites this entry in server/data/definitions/custom-items.json (restart the server to apply in-game)."
-                                        : "Adds a new entry to server/data/definitions/custom-items.json (restart the server to apply in-game).")
-                                    : (savedNpcsDoc.npcs.some((entry) => entry.id === activeId)
-                                        ? "Overwrites this entry in server/data/definitions/custom-npcs.json (restart the server to apply in-game)."
-                                        : "Adds a new entry to server/data/definitions/custom-npcs.json (restart the server to apply in-game).")}
+                                : isEditingRegularNpc
+                                    ? "Overwrites this NPC's entry in server/data/definitions/npc-combat-defs.json and applies combat stats & animations live."
+                                    : kind === "item"
+                                        ? (savedItemsDoc.items.some((entry) => entry.id === activeId)
+                                            ? "Overwrites this entry in server/data/definitions/custom-items.json (restart the server to apply in-game)."
+                                            : "Adds a new entry to server/data/definitions/custom-items.json (restart the server to apply in-game).")
+                                        : (savedNpcsDoc.npcs.some((entry) => entry.id === activeId)
+                                            ? "Overwrites this entry in server/data/definitions/custom-npcs.json (restart the server to apply in-game)."
+                                            : "Adds a new entry to server/data/definitions/custom-npcs.json (restart the server to apply in-game).")}
                         </span>
                     </div>
                     <div className="cache-editor-draft-actions">
                         {isEditingRegularItem ? (
                             <button type="button" className="cache-editor-secondary-button" disabled={!regularItemLoaded} onClick={() => void loadRegularItem(itemDraft.id)}>Reload from disk</button>
+                        ) : isEditingRegularNpc ? (
+                            <button type="button" className="cache-editor-secondary-button" disabled={!regularNpcLoaded} onClick={() => void loadRegularNpc(npcDraft.id)}>Reload from disk</button>
                         ) : (
                             <button type="button" className="cache-editor-secondary-button" onClick={startNewBlank}>Reset / New</button>
                         )}
-                        <button type="button" className="cache-editor-create-button" disabled={saving || (isEditingRegularItem && !regularItemLoaded)} onClick={() => void saveMaker()}>
-                            {saving ? "Saving…" : isEditingRegularItem ? "Save to item-gameplay.json" : `Save custom ${kind}`}
+                        <button
+                            type="button"
+                            className="cache-editor-create-button"
+                            disabled={saving || (isEditingRegularItem && !regularItemLoaded) || (isEditingRegularNpc && !regularNpcLoaded)}
+                            onClick={() => void saveMaker()}
+                        >
+                            {saving
+                                ? "Saving…"
+                                : isEditingRegularItem
+                                    ? "Save to item-gameplay.json"
+                                    : isEditingRegularNpc
+                                        ? "Save to npc-combat-defs.json"
+                                        : `Save custom ${kind}`}
                         </button>
                     </div>
                 </footer>

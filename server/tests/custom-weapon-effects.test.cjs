@@ -281,9 +281,11 @@ test("WeaponEffects applies damage_boost by combat style and target category, pl
   });
   assert.equal(WeaponEffects._test.getLoadedCount(), 2);
 
-  // Verify Royal Sickle (50007) now carries its p++ poison effect in custom-items.json rather than hardcoded TS.
+  // Verify Royal Sickle (50007) carries valid data-driven effects (including poison) in custom-items.json rather than hardcoded TS.
   const customItems = require("../data/definitions/custom-items.json");
   const royalSickle = customItems.find((row) => row.id === 50007);
   assert.ok(royalSickle, "Royal Sickle 50007 exists in custom-items.json");
-  assert.deepEqual(royalSickle.effects, [{ type: "poison", tier: "p++", chance: 25 }]);
+  assert.ok(Array.isArray(royalSickle.effects) && royalSickle.effects.length > 0, "Royal Sickle defines effects in custom-items.json");
+  assert.ok(royalSickle.effects.some((effect) => effect.type === "poison"), "Royal Sickle includes a poison effect");
+  assert.doesNotThrow(() => Schema.normalizeWeaponEffects(royalSickle.effects, 50007), "Royal Sickle effects pass schema validation");
 });

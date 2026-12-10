@@ -17,6 +17,7 @@ const { normalizeWeaponEffects } = require("../../combat/WeaponEffects.Schema.cj
 const CUSTOM_ITEMS_FILE = "custom-items.json";
 const CUSTOM_NPCS_FILE = "custom-npcs.json";
 const ITEM_GAMEPLAY_FILE = "item-gameplay.json";
+const NPC_COMBAT_DEFS_FILE = "npc-combat-defs.json";
 const CUSTOM_NPCS_SOURCE = "custom-npcs";
 const MODEL_PATH_RE = /^[a-zA-Z0-9._/-]+\.dat$/;
 const ITEM_MODEL_FIELDS = [
@@ -52,6 +53,10 @@ function npcsPath(root) {
 
 function itemGameplayPath(root) {
   return path.join(root, "data", "definitions", ITEM_GAMEPLAY_FILE);
+}
+
+function npcCombatDefsPath(root) {
+  return path.join(root, "data", "definitions", NPC_COMBAT_DEFS_FILE);
 }
 
 function modelsRoot(root) {
@@ -106,6 +111,322 @@ function readNpcs(root) {
 
 function readItemGameplay(root) {
   return readJsonArray(itemGameplayPath(root), ITEM_GAMEPLAY_FILE);
+}
+
+function readNpcCombatDefs(root) {
+  const file = npcCombatDefsPath(root);
+  if (!fs.existsSync(file)) return { npcs: {} };
+  const raw = fs.readFileSync(file, "utf8");
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw httpError(`Invalid JSON in server/data/definitions/${NPC_COMBAT_DEFS_FILE}: ${error.message}`, 500);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw httpError(`Invalid root object in server/data/definitions/${NPC_COMBAT_DEFS_FILE}`, 500);
+  }
+  return { ...parsed, npcs: parsed.npcs && typeof parsed.npcs === "object" && !Array.isArray(parsed.npcs) ? { ...parsed.npcs } : {} };
+}
+
+/** Compact writer preserving `npc-combat-defs.json`'s one-line-per-entry layout. */
+function writeNpcCombatDefsAtomic(file, doc) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const parts = [];
+  for (const [key, value] of Object.entries(doc)) {
+    if (key === "npcs" && value && typeof value === "object" && !Array.isArray(value)) {
+      const entries = Object.entries(value);
+      const body = entries.length
+        ? `{\n${entries.map(([npcId, entry]) => `    ${JSON.stringify(npcId)}: ${JSON.stringify(entry)}`).join(",\n")}\n  }`
+        : "{}";
+      parts.push(`  "npcs": ${body}`);
+    } else if (key === "refs" && value && typeof value === "object" && Array.isArray(value.npcs)) {
+      const refParts = [];
+      for (const [rk, rv] of Object.entries(value)) {
+        if (rk === "npcs" && Array.isArray(rv)) {
+          const rows = rv.length
+            ? `[\n${rv.map((row) => `      ${JSON.stringify(row)}`).join(",\n")}\n    ]`
+            : "[]";
+          refParts.push(`    "npcs": ${rows}`);
+        } else {
+          refParts.push(`    ${JSON.stringify(rk)}: ${JSON.stringify(rv)}`);
+        }
+      }
+      parts.push(`  "refs": {\n${refParts.join(",\n")}\n  }`);
+    } else {
+      parts.push(`  ${JSON.stringify(key)}: ${JSON.stringify(value)}`);
+    }
+  }
+  const text = `{\n${parts.join(",\n")}\n}\n`;
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temp, text, { flag: "wx" });
+    fs.renameSync(temp, file);
+  } finally {
+    if (fs.existsSync(temp)) fs.unlinkSync(temp);
+  }
+}
+
+const REGULAR_NPC_INT_LIMITS = {
+  combatLevel: [0, 2000],
+  hitpoints: [1, 100000],
+  maxHit: [0, 10000],
+  attackSpeed: [1, 100],
+  attackLevel: [0, 2000],
+  strengthLevel: [0, 2000],
+  defenceLevel: [0, 2000],
+  rangedLevel: [0, 2000],
+  magicLevel: [0, 2000],
+  attackBonusMelee: [-1000, 5000],
+  attackBonusMagic: [-1000, 5000],
+  attackBonusRanged: [-1000, 5000],
+  defenceStab: [-1000, 5000],
+  defenceSlash: [-1000, 5000],
+  defenceCrush: [-1000, 5000],
+  defenceMagic: [-1000, 5000],
+  defenceRanged: [-1000, 5000],
+  slayerLevel: [0, 120],
+  respawn: [0, 10000],
+  walkRadius: [0, 50],
+  huntRange: [0, 50],
+  attackRange: [0, 30],
+};
+
+const REGULAR_NPC_BOOL_FIELDS = new Set([
+  "aggressive", "attackable", "poisonous", "venomous", "immunePoison", "immuneVenom",
+]);
+
+function attackTypeLabel(core, value) {
+  if (typeof value === "string") {
+    const upper = value.trim().toUpperCase();
+    if (upper === "RANGED" || upper === "MAGIC" || upper === "MELEE") return upper;
+  }
+  const CombatType = core?.CombatType;
+  if (CombatType) {
+    if (value === CombatType.RANGED) return "RANGED";
+    if (value === CombatType.MAGIC) return "MAGIC";
+  }
+  return "MELEE";
+}
+
+function liveNpcGameplayOf(core, id) {
+  const cached = core.CacheDefinitions.getNpc(id);
+  const def = core.NpcDefinition?.forId?.(id);
+  const stats = typeof def?.getStats === "function" ? def.getStats() : [];
+  return {
+    id,
+    name: cached?.name ?? def?.getName?.() ?? `NPC ${id}`,
+    examine: typeof def?.getExamine === "function" ? def.getExamine() : (cached?.desc ?? ""),
+    combatLevel: typeof def?.getCombatLevel === "function" ? def.getCombatLevel() : (cached?.combatLevel ?? 0),
+    hitpoints: typeof def?.getHitpoints === "function" ? def.getHitpoints() : (cached?.hitpoints ?? 10),
+    maxHit: typeof def?.getMaxHit === "function" ? def.getMaxHit() : 1,
+    attackSpeed: typeof def?.getAttackSpeed === "function" ? def.getAttackSpeed() : 4,
+    attackType: attackTypeLabel(core, typeof def?.getAttackType === "function" ? def.getAttackType() : "MELEE"),
+    attackLevel: Number.isFinite(stats[0]) ? stats[0] : (cached?.attackLevel ?? 1),
+    strengthLevel: Number.isFinite(stats[1]) ? stats[1] : (cached?.strengthLevel ?? 1),
+    defenceLevel: Number.isFinite(stats[2]) ? stats[2] : (cached?.defenceLevel ?? 1),
+    rangedLevel: Number.isFinite(stats[3]) ? stats[3] : (cached?.rangedLevel ?? 1),
+    magicLevel: Number.isFinite(stats[4]) ? stats[4] : (cached?.magicLevel ?? 1),
+    attackBonusMelee: Number.isFinite(stats[5]) ? stats[5] : 0,
+    attackBonusMagic: Number.isFinite(stats[7]) ? stats[7] : 0,
+    attackBonusRanged: Number.isFinite(stats[9]) ? stats[9] : 0,
+    defenceStab: Number.isFinite(stats[10]) ? stats[10] : 0,
+    defenceSlash: Number.isFinite(stats[11]) ? stats[11] : 0,
+    defenceCrush: Number.isFinite(stats[12]) ? stats[12] : 0,
+    defenceMagic: Number.isFinite(stats[13]) ? stats[13] : 0,
+    defenceRanged: Number.isFinite(stats[14]) ? stats[14] : 0,
+    aggressive: typeof def?.isAggressive === "function" ? def.isAggressive() : false,
+    attackable: typeof def?.isAttackable === "function" ? def.isAttackable() : false,
+    poisonous: typeof def?.isPoisonous === "function" ? def.isPoisonous() : false,
+    venomous: typeof def?.isVenomous === "function" ? def.isVenomous() : false,
+    immunePoison: typeof def?.isPoisonImmune === "function" ? def.isPoisonImmune() : false,
+    immuneVenom: typeof def?.isVenomImmune === "function" ? def.isVenomImmune() : false,
+    slayerLevel: typeof def?.getSlayerLevel === "function" ? def.getSlayerLevel() : 0,
+    respawn: typeof def?.getRespawn === "function" ? def.getRespawn() : 25,
+    walkRadius: typeof def?.getWalkRadius === "function" ? def.getWalkRadius() : 0,
+    huntRange: typeof def?.getHuntRange === "function" ? def.getHuntRange() : 3,
+    attackRange: typeof def?.getAttackRange === "function" ? def.getAttackRange(0) : 0,
+    anims: {
+      attack: typeof def?.getAttackAnim === "function" ? def.getAttackAnim() : 422,
+      block: typeof def?.getDefenceAnim === "function" ? def.getDefenceAnim() : -1,
+      death: typeof def?.getDeathAnim === "function" ? def.getDeathAnim() : 836,
+    },
+  };
+}
+
+function editedNpcSummary(npcs) {
+  return Object.entries(npcs ?? {})
+    .filter(([, entry]) => entry && entry.edited === true)
+    .map(([rawId, entry]) => ({
+      id: Number(rawId),
+      name: entry.name ?? `NPC ${rawId}`,
+      combatLevel: Number.isInteger(entry.combatLevel) ? entry.combatLevel : undefined,
+      hitpoints: Number.isInteger(entry.hitpoints) ? entry.hitpoints : undefined,
+      maxHit: Number.isInteger(entry.maxHit) ? entry.maxHit : undefined,
+      attackType: typeof entry.attackType === "string" ? entry.attackType.toUpperCase() : undefined,
+      edited: true,
+    }))
+    .filter((entry) => Number.isInteger(entry.id) && entry.id >= 0)
+    .sort((left, right) => left.id - right.id);
+}
+
+function snapshotNpcGameplay(core, root, id = null) {
+  const doc = readNpcCombatDefs(root);
+  if (id !== null) {
+    const counts = core.CacheDefinitions.getBaseCounts?.() ?? core.CacheDefinitions.getCounts();
+    const baseCount = counts.npcs;
+    if (!Number.isInteger(id) || id < 0 || id >= baseCount) {
+      throw httpError(`Regular NPC ID must be an integer below ${baseCount}`);
+    }
+    const cached = core.CacheDefinitions.getNpc(id);
+    if (!cached || cached.name === "null") {
+      throw httpError(`Regular NPC ${id} does not exist in the OSRS cache`, 404);
+    }
+    const stored = doc.npcs[String(id)] ?? null;
+    return {
+      id,
+      edited: Boolean(stored?.edited),
+      row: stored,
+      live: liveNpcGameplayOf(core, id),
+    };
+  }
+  return { edited: editedNpcSummary(doc.npcs) };
+}
+
+function applyEditedRegularNpcLive(core, id, entry) {
+  const def = core.NpcDefinition?.forId?.(id);
+  if (!def) return false;
+  if (typeof core.NpcDefinitionLoader?.applyEditedCombat === "function") {
+    core.NpcDefinitionLoader.applyEditedCombat(def, entry);
+    return true;
+  }
+  // Fallback when running under lightweight unit-test mocks without NpcDefinitionLoader.
+  if (typeof entry.examine === "string") def.examine = entry.examine;
+  for (const key of ["combatLevel", "hitpoints", "maxHit", "attackSpeed", "slayerLevel", "walkRadius", "respawn", "huntRange", "attackRange"]) {
+    if (Number.isInteger(entry[key])) def[key] = entry[key];
+  }
+  for (const key of REGULAR_NPC_BOOL_FIELDS) {
+    if (typeof entry[key] === "boolean") def[key] = entry[key];
+  }
+  if (entry.anims) {
+    if (Number.isInteger(entry.anims.attack)) def.attackAnim = entry.anims.attack;
+    if (Number.isInteger(entry.anims.block)) def.defenceAnim = entry.anims.block;
+    if (Number.isInteger(entry.anims.death)) def.deathAnim = entry.anims.death;
+  }
+  return true;
+}
+
+/**
+ * Overwrites (or inserts) a regular OSRS NPC's gameplay entry in `server/data/definitions/npc-combat-defs.json`.
+ * Preserves untouched fields (`sounds`, `projectile`, `projectileArc`, `deathTicks`, `blockWalk`, `anims.spawn`)
+ * and applies changes live in memory. Never modifies `monsters-complete.json` or the OSRS cache.
+ */
+function saveRegularNpcGameplay(core, root, payload) {
+  const input = payload?.npc;
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw httpError("Missing npc payload");
+  const id = Number(input.id);
+  const counts = core.CacheDefinitions.getBaseCounts?.() ?? core.CacheDefinitions.getCounts();
+  const baseCount = counts.npcs;
+  if (!Number.isInteger(id) || id < 0 || id >= baseCount) {
+    throw httpError(`Regular NPC ID must be an integer below ${baseCount}`);
+  }
+  const cached = core.CacheDefinitions.getNpc(id);
+  if (!cached || cached.name === "null") {
+    throw httpError(`Regular NPC ${id} does not exist in the OSRS cache`, 404);
+  }
+
+  for (const [key, [min, max]] of Object.entries(REGULAR_NPC_INT_LIMITS)) {
+    if (input[key] !== undefined) {
+      const value = Number(input[key]);
+      if (!Number.isInteger(value) || value < min || value > max) {
+        throw httpError(`NPC ${id}: ${key} must be an integer ${min}..${max}`);
+      }
+    }
+  }
+  for (const key of REGULAR_NPC_BOOL_FIELDS) {
+    if (input[key] !== undefined && typeof input[key] !== "boolean") {
+      throw httpError(`NPC ${id}: ${key} must be boolean`);
+    }
+  }
+  if (input.attackType !== undefined) {
+    if (typeof input.attackType !== "string" || !["MELEE", "RANGED", "MAGIC"].includes(input.attackType.trim().toUpperCase())) {
+      throw httpError(`NPC ${id}: attackType must be MELEE, RANGED or MAGIC`);
+    }
+  }
+  if (input.examine !== undefined && typeof input.examine !== "string") {
+    throw httpError(`NPC ${id}: examine must be a string`);
+  }
+  if (input.anims !== undefined) {
+    if (!input.anims || typeof input.anims !== "object" || Array.isArray(input.anims)) {
+      throw httpError(`NPC ${id}: anims must be an object`);
+    }
+    for (const role of ["attack", "block", "death"]) {
+      if (input.anims[role] !== undefined) {
+        const value = Number(input.anims[role]);
+        if (!Number.isInteger(value) || value < -1 || value > 65534) {
+          throw httpError(`NPC ${id}: anims.${role} must be an integer -1..65534`);
+        }
+      }
+    }
+  }
+
+  const doc = readNpcCombatDefs(root);
+  const previous = doc.npcs[String(id)] ?? null;
+  const nextAnims = input.anims
+    ? {
+      ...(previous?.anims ?? {}),
+      ...(input.anims.attack !== undefined ? { attack: Number(input.anims.attack) } : {}),
+      ...(input.anims.block !== undefined ? { block: Number(input.anims.block) } : {}),
+      ...(input.anims.death !== undefined ? { death: Number(input.anims.death) } : {}),
+    }
+    : previous?.anims;
+
+  const nextEntry = {
+    ...(previous ?? {}),
+    name: cached.name,
+    edited: true,
+    ...(typeof input.examine === "string" ? { examine: input.examine.trim() } : {}),
+    ...(input.combatLevel !== undefined ? { combatLevel: Number(input.combatLevel) } : {}),
+    ...(input.hitpoints !== undefined ? { hitpoints: Number(input.hitpoints) } : {}),
+    ...(input.maxHit !== undefined ? { maxHit: Number(input.maxHit) } : {}),
+    ...(input.attackSpeed !== undefined ? { attackSpeed: Number(input.attackSpeed) } : {}),
+    ...(input.attackType !== undefined ? { attackType: input.attackType.trim().toLowerCase() } : {}),
+    ...(input.attackLevel !== undefined ? { attackLevel: Number(input.attackLevel) } : {}),
+    ...(input.strengthLevel !== undefined ? { strengthLevel: Number(input.strengthLevel) } : {}),
+    ...(input.defenceLevel !== undefined ? { defenceLevel: Number(input.defenceLevel) } : {}),
+    ...(input.rangedLevel !== undefined ? { rangedLevel: Number(input.rangedLevel) } : {}),
+    ...(input.magicLevel !== undefined ? { magicLevel: Number(input.magicLevel) } : {}),
+    ...(input.attackBonusMelee !== undefined ? { attackBonusMelee: Number(input.attackBonusMelee) } : {}),
+    ...(input.attackBonusMagic !== undefined ? { attackBonusMagic: Number(input.attackBonusMagic) } : {}),
+    ...(input.attackBonusRanged !== undefined ? { attackBonusRanged: Number(input.attackBonusRanged) } : {}),
+    ...(input.defenceStab !== undefined ? { defenceStab: Number(input.defenceStab) } : {}),
+    ...(input.defenceSlash !== undefined ? { defenceSlash: Number(input.defenceSlash) } : {}),
+    ...(input.defenceCrush !== undefined ? { defenceCrush: Number(input.defenceCrush) } : {}),
+    ...(input.defenceMagic !== undefined ? { defenceMagic: Number(input.defenceMagic) } : {}),
+    ...(input.defenceRanged !== undefined ? { defenceRanged: Number(input.defenceRanged) } : {}),
+    ...(input.aggressive !== undefined ? { aggressive: input.aggressive } : {}),
+    ...(input.attackable !== undefined ? { attackable: input.attackable } : {}),
+    ...(input.poisonous !== undefined ? { poisonous: input.poisonous } : {}),
+    ...(input.venomous !== undefined ? { venomous: input.venomous } : {}),
+    ...(input.immunePoison !== undefined ? { immunePoison: input.immunePoison } : {}),
+    ...(input.immuneVenom !== undefined ? { immuneVenom: input.immuneVenom } : {}),
+    ...(input.slayerLevel !== undefined ? { slayerLevel: Number(input.slayerLevel) } : {}),
+    ...(input.respawn !== undefined ? { respawn: Number(input.respawn) } : {}),
+    ...(input.walkRadius !== undefined ? { walkRadius: Number(input.walkRadius) } : {}),
+    ...(input.huntRange !== undefined && Number(input.huntRange) >= 1 ? { huntRange: Number(input.huntRange) } : {}),
+    ...(input.attackRange !== undefined && Number(input.attackRange) >= 1 ? { attackRange: Number(input.attackRange) } : {}),
+    ...(nextAnims && Object.keys(nextAnims).length > 0 ? { anims: nextAnims } : {}),
+  };
+
+  doc.npcs[String(id)] = nextEntry;
+  writeNpcCombatDefsAtomic(npcCombatDefsPath(root), doc);
+  const appliedLive = applyEditedRegularNpcLive(core, id, nextEntry);
+  return {
+    saved: { id, ...nextEntry },
+    live: liveNpcGameplayOf(core, id),
+    edited: editedNpcSummary(doc.npcs),
+    appliedLive,
+  };
 }
 
 function editedGameplaySummary(rows) {
@@ -898,9 +1219,10 @@ function applyNpcGameplay(core, root) {
         attackType: typeof extra.attackType === "string" ? extra.attackType.toLowerCase() : undefined,
       });
     }
-    for (const field of ["attackSpeed", "aggressive", "poisonous", "venomous", "immunePoison", "immuneVenom", "attackAnim", "blockAnim", "deathAnim", "walkRadius", "huntRange", "respawn"]) {
+    for (const field of ["attackSpeed", "aggressive", "poisonous", "venomous", "immunePoison", "immuneVenom", "attackAnim", "deathAnim", "walkRadius", "huntRange", "respawn"]) {
       if (extra[field] !== undefined) def[field] = extra[field];
     }
+    if (extra.blockAnim !== undefined) def.defenceAnim = extra.blockAnim;
     applied++;
   }
   return applied;
@@ -910,19 +1232,24 @@ module.exports = {
   CUSTOM_ITEMS_FILE,
   CUSTOM_NPCS_FILE,
   ITEM_GAMEPLAY_FILE,
+  NPC_COMBAT_DEFS_FILE,
   CUSTOM_NPCS_SOURCE,
   itemsPath,
   npcsPath,
   itemGameplayPath,
+  npcCombatDefsPath,
   readItems,
   readNpcs,
   readItemGameplay,
+  readNpcCombatDefs,
   snapshotItems,
   snapshotNpcs,
   snapshotItemGameplay,
+  snapshotNpcGameplay,
   saveItem,
   saveNpc,
   saveRegularItemGameplay,
+  saveRegularNpcGameplay,
   applyNpcs,
   customNpcModels,
   applyNpcGameplay,

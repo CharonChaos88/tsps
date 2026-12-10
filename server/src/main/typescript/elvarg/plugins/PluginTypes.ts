@@ -1841,6 +1841,7 @@ export interface PluginCoreApi {
   CustomInterfaceRegistry: any;
   ShopManager: any;
   ShopDefinition: any;
+  ShopDefinitionLoader: any;
   MultiChatboxPrompt: any;
   /** Public chat as a client sends it (filter, mute, broadcast): bots speak through it too. */
   ChatPacketListener: any;

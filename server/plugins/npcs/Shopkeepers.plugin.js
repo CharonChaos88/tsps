@@ -170,6 +170,13 @@ function tradeVersion(event) {
  * Lanthus, so they run in the post-name any-NPC hook list rather than as hard definitions.
  * Custom shops stay hard definitions because they deliberately override both.
  */
+function reloadShopkeepers() {
+  const defaults = defaultShopkeepers();
+  customBindings = customShopkeepers();
+  uniqueBindings = new Map([...defaults].filter(([, shopId]) => shopId !== null));
+  shared = sharedTraders();
+}
+
 function openDefaultShop(event) {
   if (event.handled) return false;
   const key = `${event.npcId}:${event.clickType}`;
@@ -220,6 +227,7 @@ module.exports = {
       registerPointCurrency(api, name);
     }
     attachShopkeepers(api);
+    api.onCustomEvent?.("cache-editor:shops-saved", reloadShopkeepers);
   },
   registerPointCurrency,
   shopkeepers,

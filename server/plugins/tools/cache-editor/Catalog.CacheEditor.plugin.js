@@ -7,6 +7,8 @@ const inspect = require("./Inspect.CacheEditor");
 const Document = require("./Document.CacheEditor.cjs");
 const Assets = require("./Assets.CacheEditor.cjs");
 const CustomFiles = require("./CustomFiles.CacheEditor.cjs");
+const ShopsStore = require("./Shops.CacheEditor.cjs");
+const DropsStore = require("./Drops.CacheEditor.cjs");
 
 function need(query, name) {
   const value = query.get(name);
@@ -36,6 +38,8 @@ function worldAdminShortcuts(event) {
   event.tools.push(
     { id: "npc-maker", label: "NPC Maker", params: { mode: "npc-maker" } },
     { id: "item-maker", label: "Item Maker", params: { mode: "item-maker" } },
+    { id: "shop-editor", label: "Shop Editor", params: { mode: "shop-editor" } },
+    { id: "drop-editor", label: "NPC Drop Editor", params: { mode: "drop-editor" } },
   );
 }
 
@@ -222,6 +226,28 @@ function register(api) {
     return { rows: [...merged.values()] };
   });
   api.registerContentEndpoint("custom-npcs", () => CustomFiles.readNpcs(root));
+  api.registerContentEndpoint("cache-shops", (query) => {
+    const scope = query.get("scope");
+    return ShopsStore.snapshotShops(root, scope === "custom" || scope === "regular" ? scope : null);
+  });
+  api.registerContentEndpoint("cache-shop-lookup", (query) => ShopsStore.lookupMetadata(core, root, {
+    itemIds: ShopsStore.parseIdList(query.get("items")),
+    npcIds: ShopsStore.parseIdList(query.get("npcs")),
+  }));
+  api.registerContentEndpoint("cache-npc-drops", (query) => {
+    const npcId = query.get("npcId");
+    if (npcId !== null && npcId !== "") {
+      return DropsStore.getNpcDrops(core, root, Number(npcId), query.get("tableId"));
+    }
+    if (query.has("q")) {
+      return DropsStore.searchNpcs(core, root, {
+        q: query.get("q") || "",
+        scope: query.get("scope") || "regular",
+        limit: Number(query.get("limit") || 40),
+      });
+    }
+    return DropsStore.snapshotIndex(core, root);
+  });
   api.registerContentEndpoint("cache-gameplay", (query) => describeGameplay(core, need(query, "kind"), number(query, "id")));
   api.registerContentEndpoint("cache-special-weapons", (query) => listSpecialWeapons(core, query.get("q") ?? ""));
   api.registerContentEndpoint("cache-inspect", (query) => inspect.describe(core, {

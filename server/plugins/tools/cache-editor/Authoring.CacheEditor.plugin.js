@@ -13,6 +13,8 @@ const path = require("node:path");
 const Document = require("./Document.CacheEditor.cjs");
 const Assets = require("./Assets.CacheEditor.cjs");
 const CustomFiles = require("./CustomFiles.CacheEditor.cjs");
+const ShopsStore = require("./Shops.CacheEditor.cjs");
+const DropsStore = require("./Drops.CacheEditor.cjs");
 const { createExtract } = require("./Extract.CacheEditor.cjs");
 
 /** Upload bodies: an animation folder is up to 1 MiB of files, as base64 in JSON. */
@@ -145,6 +147,60 @@ function createAuthoring(core, root, api = null) {
         if (request.method !== "POST") return notAllowed();
         const payload = await bodyOf(request, 1024 * 1024);
         return send(CustomFiles.saveNpc(core, root, payload));
+      }
+      // Overwrites regular OSRS NPC combat stats & animations directly in server/data/definitions/npc-combat-defs.json.
+      if (route === "/npc-gameplay") {
+        if (request.method === "GET") {
+          const rawId = query.get("id");
+          return send(CustomFiles.snapshotNpcGameplay(core, root, rawId !== null && rawId !== "" ? Number(rawId) : null));
+        }
+        if (request.method !== "POST") return notAllowed();
+        const payload = await bodyOf(request, 1024 * 1024);
+        const result = CustomFiles.saveRegularNpcGameplay(core, root, payload);
+        api?.emitCustomEvent?.("cache-editor:npc-gameplay-saved", { id: result.saved.id });
+        return send(result);
+      }
+      // Reads and writes custom-shops.json and shops.json for the Shop Editor.
+      if (route === "/shops") {
+        if (request.method === "GET") {
+          const scope = query.get("scope");
+          return send(ShopsStore.snapshotShops(root, scope === "custom" || scope === "regular" ? scope : null));
+        }
+        if (request.method !== "POST") return notAllowed();
+        const payload = await bodyOf(request, 2 * 1024 * 1024);
+        const result = ShopsStore.saveShop(core, root, payload);
+        api?.emitCustomEvent?.("cache-editor:shops-saved", { scope: result.scope, savedId: result.saved?.id ?? null, removedId: result.removedId ?? null });
+        return send(result);
+      }
+      // Batch item & NPC metadata lookup for rendering an authentic shop view (names, base values, NPC options).
+      if (route === "/shop-lookup") {
+        if (request.method !== "GET") return notAllowed();
+        return send(ShopsStore.lookupMetadata(core, root, {
+          itemIds: ShopsStore.parseIdList(query.get("items")),
+          npcIds: ShopsStore.parseIdList(query.get("npcs")),
+        }));
+      }
+      // Reads and writes server/data/definitions/npc-drops-custom.json for both Custom NPCs and Regular NPCs.
+      if (route === "/npc-drops") {
+        if (request.method === "GET") {
+          const npcId = query.get("npcId");
+          if (npcId !== null && npcId !== "") {
+            return send(DropsStore.getNpcDrops(core, root, Number(npcId), query.get("tableId")));
+          }
+          if (query.has("q")) {
+            return send(DropsStore.searchNpcs(core, root, {
+              q: query.get("q") || "",
+              scope: query.get("scope") || "regular",
+              limit: Number(query.get("limit") || 40),
+            }));
+          }
+          return send(DropsStore.snapshotIndex(core, root));
+        }
+        if (request.method !== "POST") return notAllowed();
+        const payload = await bodyOf(request, 2 * 1024 * 1024);
+        const result = DropsStore.saveNpcDrops(core, root, payload);
+        api?.emitCustomEvent?.("cache-editor:npc-drops-saved", { npcId: result.npc?.id ?? null, tableId: result.tableId ?? null });
+        return send(result);
       }
       if (route !== "/definitions") {
         response.writeHead(404);

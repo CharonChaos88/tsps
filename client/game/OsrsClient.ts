@@ -8,7 +8,7 @@ import {
     DEVICE_OPTION_FOREGROUND_FPS,
     DEVICE_OPTION_FULLSCREEN,
     DEVICE_OPTION_VIEW_DISTANCE,
-    GAME_OPTION_LONG_PRESS,
+    applyTouchGameOption,
     chooseViewDistance,
     foregroundFpsCap,
     forgetSavedLoginDefaults,
@@ -2137,8 +2137,8 @@ export class OsrsClient {
                 applyWildernessHudLayout(self.widgetManager, self.varManager, scriptId);
                 self.clientPlugins.onScriptFinished(scriptId);
             },
-            onScriptPre: (scriptId: number, vm?: Cs2Vm) => {
-                self.clientPlugins.onScriptPreFired(scriptId, vm);
+            onScriptPre: (scriptId: number, vm?: Cs2Vm, intArgs?: readonly number[], objectArgs?: readonly any[]) => {
+                self.clientPlugins.onScriptPreFired(scriptId, vm, intArgs, objectArgs);
             },
             clientRevision: 235,
             // Canvas dimensions as defined by the renderer's current UI layout space.
@@ -2471,7 +2471,7 @@ export class OsrsClient {
             },
             setGameOption: (optionId: number, value: number) => {
                 self.gameOptions.set(optionId, value);
-                if (optionId === GAME_OPTION_LONG_PRESS) self.inputManager.setMinimenuLongPressMs(value);
+                applyTouchGameOption(self.inputManager, optionId, value);
 
                 // Modern OSRS: CS2 scripts call gameoption_set with values from enum_981 lookup
                 // enum_981 maps percentage (0-100 varp) → 0-100 output (non-linear curve)
@@ -2718,6 +2718,8 @@ export class OsrsClient {
                 this.mobileChatKeyboard.showFromGesture();
             };
         }
+        this.inputManager.keepsTouchHover = () =>
+            this.menuOpen || !!(this.renderer?.canvas as any)?.__ui?.menu?.open;
         this.inputManager.onCanvasTouchTap = (x, y) => {
             switch (keyboardTapAt(x, y)) {
                 case "button":
@@ -4672,6 +4674,7 @@ export class OsrsClient {
                 const pane = this.widgetManager ? this.mapGameframeTargetUid(LOGOUT_TAB_PANE_UID) : -1;
                 return pane < 0 ? undefined : this.widgetManager.getSubInterface(pane)?.group ?? -1;
             },
+            closeModal: () => this.closeModalInterface(),
             // Mounted as the server's own interfaces are, so a change of layout carries it over.
             mountSwitcher: (hidden) => {
                 const mounted = this.serverSubInterfaces.get(LOGOUT_TAB_PANE_UID)?.payload;
@@ -6795,6 +6798,7 @@ export class OsrsClient {
 
             case "open_server_list":
                 this.loginState.serverListOpen = true;
+                this.loginState.serverListPage = 0;
                 this.loginState.serverSwitchConfirm = null;
                 this.loginState.virtualKeyboardVisible = false;
                 this.loginRenderer

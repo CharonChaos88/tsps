@@ -394,7 +394,6 @@ const TREES = [
     logId: ItemIds.OAK_LOGS, petBase: 361146,
     leavesId: ItemIds.OAK_LEAVES,
     objectIds: [
-      ObjectIds.ARCTIC_PINE_TREE,
       ObjectIds.OAK_TREE, ObjectIds.OAK_TREE_2, ObjectIds.OAK_TREE_3, ObjectIds.OAK_TREE_4,
       ObjectIds.OAK_TREE_5, ObjectIds.OAK_TREE_6, ObjectIds.OAK_TREE_7, ObjectIds.OAK_TREE_8,
       ObjectIds.OAK_TREE_9, ObjectIds.OAK_TREE_10, ObjectIds.OAK_TREE_11, ObjectIds.OAK_TREE_12,
@@ -610,6 +609,7 @@ const TREES = [
   {
     name: "arctic pine",
     objectNames: ["Arctic pine tree"],
+    objectIds: [ObjectIds.ARCTIC_PINE_TREE],
     action: "Cut down",
     requiredLevel: 54,
     xpReward: 40,
@@ -1283,12 +1283,16 @@ function rollRespawnTicks(tree) {
     : tree.respawnTicks;
 }
 
-/** Fells the tree unless content keeps it standing ("woodcutting:deplete-tree", a league relic's endless trees); true when it fell. */
+/**
+ * Fells the tree unless content keeps it standing ("woodcutting:deplete-tree", a league relic's endless trees); true when it fell.
+ * Content that fells the tree its own way (a farming patch turning to its stump) sets `handled` and `felled`: the chop
+ * still ends with the tree-down sound, as live does for a farmed tree (rsprox local 1000118 tick 600, a willow patch).
+ */
 function depleteTree(player, treeObject, tree) {
   const respawnTicks = rollRespawnTicks(tree);
-  const event = { player, object: treeObject, respawnTicks, handled: false };
+  const event = { player, object: treeObject, respawnTicks, handled: false, felled: false };
   pluginApi.emitCustomEvent("woodcutting:deplete-tree", event);
-  if (event.handled) return false;
+  if (event.handled) return event.felled === true;
   const stump = new GameObject(
     resolveStumpId(treeObject.getId(), tree),
     treeObject.getLocation().clone(),

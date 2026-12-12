@@ -1639,16 +1639,27 @@
     flex-direction: column;
 }
 
+.maker-special-item {
+    display: flex;
+    align-items: stretch;
+    border-bottom: 1px solid #caa95e18;
+}
+
+.maker-special-item.is-selected {
+    background: #2f291c;
+    border-left: 3px solid #caa95e;
+}
+
 .maker-special-row {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 8px 12px;
+    padding: 8px 10px 8px 12px;
     background: transparent;
     border: 0;
-    border-bottom: 1px solid #caa95e18;
     color: #e4dfd3;
     text-align: left;
     cursor: pointer;
@@ -1660,8 +1671,275 @@
 }
 
 .maker-special-row.is-selected {
-    background: #2f291c;
-    border-left: 3px solid #caa95e;
+    background: transparent;
+}
+
+.maker-special-preview-btn {
+    flex: 0 0 auto;
+    align-self: center;
+    margin-right: 8px;
+    padding: 4px 9px;
+    border-radius: 4px;
+    border: 1px solid #caa95e45;
+    background: #1b1c21;
+    color: #dfd6c1;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+.maker-special-preview-btn:hover {
+    background: #2d281c;
+    border-color: #caa95e90;
+    color: #f6e7c5;
+}
+
+.maker-special-preview-btn.is-previewing {
+    background: #3a2f15;
+    border-color: #e0b95e;
+    color: #ffe299;
+}
+
+.maker-worn-header-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.maker-item-anim-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.maker-anim-quick-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.maker-anim-pill {
+    padding: 3px 7px;
+    border-radius: 4px;
+    border: 1px solid #caa95e30;
+    background: #14151a;
+    color: #a8a296;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+.maker-anim-pill:hover {
+    background: #22232a;
+    color: #eee6d5;
+    border-color: #caa95e66;
+}
+
+.maker-anim-pill.is-selected {
+    background: #332a17;
+    border-color: #caa95e;
+    color: #f6e2a8;
+}
+
+.maker-anim-pill.is-special {
+    border-color: #d99b3870;
+    color: #efc46b;
+}
+
+.maker-anim-pill.is-special.is-selected {
+    background: #463210;
+    border-color: #f2bd52;
+    color: #ffeaad;
+}
+
+.maker-offset-drawer {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 6px;
+    border: 1px solid #caa95e33;
+    background: #111216;
+}
+
+.maker-offset-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11.5px;
+    color: #e6ddc8;
+}
+
+.maker-offset-drawer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.maker-offset-link-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: #b5ae9f;
+    cursor: pointer;
+    user-select: none;
+}
+
+.maker-offset-row {
+    display: grid;
+    grid-template-columns: 14px 22px minmax(0, 1fr) 22px 48px;
+    align-items: center;
+    gap: 4px;
+}
+
+.maker-offset-axis {
+    font-size: 11px;
+    font-weight: 600;
+    color: #caa95e;
+    text-align: center;
+}
+
+.maker-offset-step {
+    height: 22px;
+    padding: 0;
+    border-radius: 4px;
+    border: 1px solid #caa95e38;
+    background: #1a1b20;
+    color: #e5decb;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.maker-offset-step:hover {
+    background: #28251d;
+    border-color: #caa95e80;
+}
+
+.maker-offset-row input[type="range"] {
+    width: 100%;
+    min-width: 0;
+    accent-color: #caa95e;
+    cursor: pointer;
+}
+
+.maker-offset-num {
+    width: 100%;
+    min-width: 0;
+    padding: 2px 4px;
+    border-radius: 4px;
+    border: 1px solid #caa95e40;
+    background: #1a1b20;
+    color: #eee8da;
+    font-size: 11.5px;
+    text-align: right;
+}
+
+.maker-dialogue-preview {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 14px;
+    border-radius: 6px;
+    border: 2px solid #5c4628;
+    background: linear-gradient(180deg, #d7c097 0%, #c8ad7f 100%);
+    box-shadow: inset 0 0 0 1px #eadab866, 0 2px 10px #00000045;
+    margin-bottom: 12px;
+}
+
+.maker-dialogue-head-slot {
+    flex: 0 0 88px;
+    width: 88px;
+    height: 88px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    background: radial-gradient(circle at 50% 50%, #bba07155 0%, #8c704630 100%);
+    overflow: hidden;
+}
+
+.maker-dialogue-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.maker-dialogue-name {
+    font-weight: 700;
+    font-size: 14px;
+    color: #7b0c0c;
+    text-shadow: 0 1px 0 #f2e4c7;
+}
+
+.maker-dialogue-text {
+    font-size: 13px;
+    line-height: 1.35;
+    color: #1c150c;
+}
+
+.maker-dialogue-continue {
+    font-size: 12px;
+    font-weight: 600;
+    color: #163b96;
+}
+
+.maker-chathead-empty-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.maker-chathead-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.maker-chathead-sliders {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 16px;
+    margin-bottom: 12px;
+}
+
+.maker-chathead-slider-row {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr) 54px;
+    align-items: center;
+    gap: 8px;
+}
+
+.maker-chathead-slider-label {
+    font-size: 12px;
+    color: #cfc6b2;
+    font-weight: 500;
+}
+
+.maker-chathead-slider-row input[type="range"] {
+    width: 100%;
+    min-width: 0;
+    accent-color: #caa95e;
+    cursor: pointer;
+}
+
+.maker-chathead-anim-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 10px;
+    border-top: 1px solid #2b2e38;
 }
 
 .maker-special-name {

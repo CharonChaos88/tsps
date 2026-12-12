@@ -146,7 +146,9 @@ function createAuthoring(core, root, api = null) {
         if (request.method === "GET") return send(CustomFiles.snapshotNpcs(root));
         if (request.method !== "POST") return notAllowed();
         const payload = await bodyOf(request, 1024 * 1024);
-        return send(CustomFiles.saveNpc(core, root, payload));
+        const result = CustomFiles.saveNpc(core, root, payload);
+        api?.emitCustomEvent?.("cache-editor:custom-npcs-saved", { npcs: result.npcs });
+        return send(result);
       }
       // Overwrites regular OSRS NPC combat stats & animations directly in server/data/definitions/npc-combat-defs.json.
       if (route === "/npc-gameplay") {

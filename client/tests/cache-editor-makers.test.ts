@@ -4,11 +4,17 @@ import path from "node:path";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 import {
-    buildCustomItemJsonPayload, buildCustomNpcJsonPayload, copyItemGameplayGroup, copyNpcGameplayGroup,
-    duplicateItemDraft, duplicateNpcDraft, hydrateItemDraft, hydrateItemFromCustomRow, hydrateNpcDraft, pendingLibraryPaths,
+    buildCustomItemJsonPayload, buildCustomNpcJsonPayload, buildItemPreviewAnimations, copyItemGameplayGroup, copyNpcGameplayGroup,
+    createBlankNpcDraft, createDefaultNpcChatheadDraft, duplicateItemDraft, duplicateNpcDraft, hydrateItemDraft,
+    hydrateItemFromCustomRow, hydrateNpcDraft, hydrateNpcFromCustomRow, pendingLibraryPaths,
 } from "../custom/cache-editor/MakerModel";
-import { scanModelColors } from "../custom/cache-editor/CacheEditorPreview";
+import { hiddenKitPartsForEquipmentType, previewFrameCount, scanModelColors } from "../custom/cache-editor/CacheEditorPreview";
 import { base64ToInt8Array } from "../custom/cache-editor/CacheEditorModel";
+import {
+    cropAndCenterModelDataForChathead,
+    customChatheadWidgetParams,
+} from "../custom/npcs/CustomNpcChathead";
+import { ModelData } from "../rs/model/ModelData";
 
 const sampleDatPath = path.resolve(__dirname, "../../server/data/models/dragonic-katana/drop.dat");
 
@@ -391,6 +397,12 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
                         doubleHanded: false, stackable: false, tradeable: true, dropable: true, sellable: true,
                         value: 120001, highAlch: 72000, lowAlch: 48000, weight: 0.45, attackSpeed: 4, attackRange: 1,
                         bonuses: [0, 82, 0, 0, 0, 0, 0, 0, 0, 0, 82, 0, 0, 0], requirements: new Array(24).fill(0),
+                        animations: { stand: 808, walk: 1660, run: 1661, block: 1659, attacks: [{ label: "Flick / Lash / Deflect", sequenceId: 1658 }] },
+                        weaponInterfaceAnimations: {
+                            WHIP: [{ label: "Flick / Lash / Deflect", sequenceId: 1658 }],
+                            SWORD: [{ label: "Stab / Lunge", sequenceId: 412 }, { label: "Slash", sequenceId: 390 }],
+                            SCIMITAR: [{ label: "Chop / Slash", sequenceId: 390 }, { label: "Lunge", sequenceId: 386 }],
+                        },
                         specialAttack: null,
                     })) as Promise<Response>;
                 }
@@ -410,9 +422,9 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
                 if (url.pathname === "/api/cache-special-weapons") {
                     return Promise.resolve(response({
                         weapons: [
-                            { id: 4151, name: "Abyssal whip", specialId: "abyssal_whip", energy: 50 },
-                            { id: 11802, name: "Armadyl godsword", specialId: "armadyl_godsword", energy: 50 },
-                            { id: 5698, name: "Dragon dagger(p++)", specialId: "dragon_dagger", energy: 25 },
+                            { id: 4151, name: "Abyssal whip", specialId: "abyssal_whip", energy: 50, animationId: 1658, graphicId: null, graphicHeight: 0 },
+                            { id: 11802, name: "Armadyl godsword", specialId: "armadyl_godsword", energy: 50, animationId: 7644, graphicId: 1211, graphicHeight: 0 },
+                            { id: 5698, name: "Dragon dagger(p++)", specialId: "dragon_dagger", energy: 25, animationId: 1062, graphicId: 252, graphicHeight: 100 },
                         ],
                     })) as Promise<Response>;
                 }
@@ -454,7 +466,22 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
         // Item Maker is active from ?mode=item-maker with BOTH Drop/Inventory and Worn viewports simultaneously
         assert.equal(findButton("Item Maker").getAttribute("aria-selected"), "true");
         assert.ok(document.querySelector('[aria-label="Drop / Inventory model"]'), "Drop / Inventory model viewport is rendered");
-        assert.ok(document.querySelector('[aria-label="Worn model"]'), "Worn model viewport is rendered alongside drop viewport");
+        const wornCard = document.querySelector<HTMLElement>('[aria-label="Worn model"]');
+        assert.ok(wornCard, "Worn model viewport is rendered alongside drop viewport");
+        assert.ok(wornCard.querySelector('[aria-label="Weapon and gear animation"]'), "Worn viewport shows base-model animation selector by default");
+        assert.ok(wornCard.querySelector('[aria-label="Worn preview mode"]'), "Worn viewport offers Base vs Item toggle");
+        const wornVariantButtons = [...wornCard.querySelectorAll('[aria-label="Worn view variant"] button')].map((el) => el.textContent?.trim());
+        assert.deepEqual(wornVariantButtons, ["Male", "Female"], "removes Male Head / Female Head preview tabs");
+        const wornCanvas = wornCard.querySelector<HTMLCanvasElement>("canvas");
+        assert.ok(wornCanvas, "Worn preview canvas exists");
+        const ctxMenuEvent = new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+        wornCanvas.dispatchEvent(ctxMenuEvent);
+        assert.equal(ctxMenuEvent.defaultPrevented, true, "suppresses browser context menu on right-click over 3D preview");
+        const wheelEvent = new dom.window.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -120 });
+        wornCanvas.dispatchEvent(wheelEvent);
+        assert.equal(wheelEvent.defaultPrevented, true, "prevents wheel scrolling of surrounding menus while zooming 3D preview");
+        assert.equal(document.body.textContent?.includes("Male chathead model"), false, "removes Male chathead model row from Item Editor");
+        assert.equal(document.body.textContent?.includes("Female chathead model"), false, "removes Female chathead model row from Item Editor");
         assert.match(document.body.textContent ?? "", /Dragonic katana/, "lists existing custom-items.json entries in sidebar");
         assert.ok(
             document.querySelector('.maker-saved-row [data-item-icon-id="50000"][data-drop-model-id="1000000"]'),
@@ -494,6 +521,13 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
         assert.ok(specialFilter, "special attack weapon filter is visible");
         const initialSpecialRows = [...document.querySelectorAll(".maker-special-row .maker-special-name")].map((el) => el.textContent);
         assert.deepEqual(initialSpecialRows, ["Abyssal whip", "Armadyl godsword", "Dragon dagger(p++)"]);
+        // Previewing Armadyl godsword special from the list activates special preview without overwriting specialFrom
+        const agsPreviewBtn = document.querySelector<HTMLButtonElement>('[aria-label="Preview Armadyl godsword special animation"]');
+        assert.ok(agsPreviewBtn, "each special attack row exposes a Preview button");
+        await React.act(async () => { agsPreviewBtn.click(); await tick(); });
+        const animSelect = document.querySelector<HTMLSelectElement>('[aria-label="Weapon and gear animation"]');
+        assert.equal(animSelect?.value, "special", "clicking Preview switches the base-model preview to the special attack");
+        assert.match(wornCard.textContent ?? "", /Armadyl godsword.*seq 7644 \+ gfx 1211/, "displays special sequence and graphic in worn preview");
         await React.act(async () => {
             Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(specialFilter, "dagger");
             specialFilter.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
@@ -503,6 +537,7 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
         assert.equal(filteredRows.length, 1, "filters special attacks automatically by weapon name");
         assert.match(filteredRows[0].textContent ?? "", /Dragon dagger\(p\+\+\)/);
         await React.act(async () => { filteredRows[0].click(); await tick(); });
+        assert.match(wornCard.textContent ?? "", /Dragon dagger\(p\+\+\).*seq 1062 \+ gfx 252/, "selecting a special attack previews its animation and graphic");
 
         // Open Weapon Effects tab and add Poison + Venom + Damage / Bane Boost effects
         await React.act(async () => { findButton("Weapon Effects").click(); await tick(); });
@@ -521,6 +556,21 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
             Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(nameInput, "Katana of Testing");
             nameInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
         });
+
+        // Adjust worn position offsets right under the Worn model preview (linked Male & Female)
+        await React.act(async () => { findButton("Offsets", wornCard).click(); await tick(); });
+        const offsetDrawer = wornCard.querySelector<HTMLElement>('[aria-label="Worn model position offsets"]');
+        assert.ok(offsetDrawer, "Offsets drawer opens directly under Worn model viewport");
+        const yInput = offsetDrawer.querySelector<HTMLInputElement>('[aria-label="Worn Y offset"]');
+        assert.ok(yInput, "Worn Y offset input exists");
+        await React.act(async () => {
+            Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(yInput, "-12");
+            yInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+            await tick();
+        });
+        const incXBtn = offsetDrawer.querySelector<HTMLButtonElement>('[aria-label="Increase worn X offset"]');
+        assert.ok(incXBtn, "Worn X +1 nudge button exists");
+        await React.act(async () => { incXBtn.click(); await tick(); });
 
         // Open the Asset / Unloaded Models picker
         await React.act(async () => { findButton("Browse Assets / Unloaded Models").click(); await tick(); });
@@ -543,6 +593,10 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
         assert.equal(savedItemPosts[0].item.id, 50001, "allocated ID past existing custom-items.json id 50000");
         assert.equal(savedItemPosts[0].item.baseItemId, undefined, "omits baseItemId when no base is selected");
         assert.equal(savedItemPosts[0].item.objType.name, "Katana of Testing");
+        assert.equal(savedItemPosts[0].item.objType.manwearXOff, 1, "saves male X worn offset");
+        assert.equal(savedItemPosts[0].item.objType.manwearYOff, -12, "saves male Y worn offset");
+        assert.equal(savedItemPosts[0].item.objType.womanwearXOff, 1, "links female X worn offset when Link M/F is active");
+        assert.equal(savedItemPosts[0].item.objType.womanwearYOff, -12, "links female Y worn offset when Link M/F is active");
         assert.deepEqual(savedItemPosts[0].item.slotLibraryPaths, { model: "dragonic-katana/drop.dat" });
         assert.deepEqual(savedItemPosts[0].item.specialAttack, { from: 5698, energy: 25 }, "saves chosen special attack weapon and energy");
         assert.equal(savedItemPosts[0].item.effects.length, 3, "saves added weapon effects directly on the custom-items.json row");
@@ -622,6 +676,14 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
         assert.ok(editGoblinBtn, "Regular NPCs auto-search lists Goblin");
         await React.act(async () => { editGoblinBtn.click(); await tick(); });
         await React.act(async () => { findButton("Demi-boss (Lv 180)").click(); await tick(); });
+        // Open the Chathead Creator tab on a Regular NPC, create a chathead from its body model, apply a preset, and save
+        const chatheadTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find((el) => el.textContent?.trim().startsWith("Chathead"));
+        assert.ok(chatheadTab, "Chathead tab renders for Regular NPC");
+        await React.act(async () => { chatheadTab.click(); await tick(); });
+        assert.ok(document.querySelector('[aria-label="In-game dialogue preview"]'), "renders live OSRS dialogue box preview");
+        await React.act(async () => { findButton("Create chathead from NPC body model").click(); await tick(); });
+        await React.act(async () => { findButton("Humanoid head").click(); await tick(); });
         await React.act(async () => { findButton("Save to npc-combat-defs.json").click(); await tick(); });
         assert.equal(savedRegularNpcPosts.length, 1, "posted regular NPC edit strictly to POST /npc-gameplay");
         assert.equal(savedRegularNpcPosts[0].npc.id, 655);
@@ -629,6 +691,9 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
         assert.equal(savedRegularNpcPosts[0].npc.hitpoints, 250);
         assert.equal(savedRegularNpcPosts[0].npc.maxHit, 24);
         assert.deepEqual(savedRegularNpcPosts[0].npc.anims, { attack: 6185, block: 6183, death: 6182 });
+        assert.equal(savedRegularNpcPosts[0].npc.chathead?.source, "body", "saves custom chathead on regular NPC");
+        assert.equal(savedRegularNpcPosts[0].npc.chathead?.cropBottom, 70, "applies Humanoid head crop preset");
+        assert.equal(savedRegularNpcPosts[0].npc.chathead?.animationId, -1, "defaults monster chathead animation to -1");
         assert.deepEqual(forbiddenPosts, [], "regular NPC editing never writes /definitions or /assets");
     } finally {
         try { if (root && React) await React.act(async () => root!.unmount()); }
@@ -642,4 +707,257 @@ test("CacheEditor opens Item Maker via ?mode=item-maker, previews an unloaded li
             dom.window.close();
         }
     }
+});
+
+test("buildItemPreviewAnimations resolves weapon stance, style attacks, and special attack animations with VFX", () => {
+    const baseDraft = hydrateItemDraft(
+        50050,
+        {
+            kind: "item",
+            id: 11802,
+            exists: true,
+            name: "Armadyl godsword",
+            label: "Item",
+            values: { name: "Armadyl godsword", model: 28000, maleModel: 27700, femaleModel: 27700, wearPos: 3, wearPos2: 5 },
+        },
+        {
+            kind: "item",
+            id: 11802,
+            name: "Armadyl godsword",
+            examine: "A very large sword.",
+            equipmentType: "WEAPON",
+            weaponInterface: "GODSWORD",
+            doubleHanded: true,
+            stackable: false,
+            tradeable: true,
+            dropable: true,
+            sellable: true,
+            value: 1000000,
+            highAlch: 600000,
+            lowAlch: 400000,
+            weight: 10,
+            attackSpeed: 6,
+            attackRange: 1,
+            bonuses: Array(14).fill(0),
+            requirements: Array(24).fill(0),
+            animations: {
+                stand: 7053,
+                walk: 7052,
+                run: 7043,
+                block: 7056,
+                attacks: [
+                    { label: "Chop", sequenceId: 7046 },
+                    { label: "Slash", sequenceId: 7045 },
+                ],
+            },
+            specialAttack: { from: 11802, energy: 50 },
+        },
+    );
+
+    const ifaceMap = {
+        GODSWORD: [{ label: "Chop", sequenceId: 7046 }, { label: "Slash", sequenceId: 7045 }],
+        SCIMITAR: [{ label: "Chop / Slash", sequenceId: 390 }, { label: "Lunge", sequenceId: 386 }],
+    };
+    const agsSpecial = {
+        id: 11802, name: "Armadyl godsword", specialId: "armadyl_godsword", energy: 50,
+        animationId: 7644, graphicId: 1211, graphicHeight: 0,
+    };
+
+    const options = buildItemPreviewAnimations(baseDraft, ifaceMap, agsSpecial);
+    assert.equal(options.find((opt) => opt.key === "idle")?.sequenceId, 7053);
+    assert.equal(options.find((opt) => opt.key === "walk")?.sequenceId, 7052);
+    assert.equal(options.find((opt) => opt.key === "run")?.sequenceId, 7043);
+    assert.equal(options.find((opt) => opt.key === "block")?.sequenceId, 7056);
+    assert.deepEqual(
+        options.filter((opt) => opt.group === "attack").map((opt) => opt.sequenceId),
+        [7046, 7045],
+    );
+    const specialOpt = options.find((opt) => opt.key === "special");
+    assert.equal(specialOpt?.sequenceId, 7644);
+    assert.equal(specialOpt?.spotAnimId, 1211);
+
+    // Switching weaponInterface switches attack animations immediately while keeping stance & special
+    const asScimitar = buildItemPreviewAnimations({ ...baseDraft, weaponInterface: "SCIMITAR" }, ifaceMap, agsSpecial);
+    assert.deepEqual(
+        asScimitar.filter((opt) => opt.group === "attack").map((opt) => opt.sequenceId),
+        [390, 386],
+    );
+
+    // Equipment slot + wearPos2/wearPos3 suppression hides covered body kits (hats keep the head unless wearPos2=8)
+    assert.equal(hiddenKitPartsForEquipmentType("WEAPON").size, 0);
+    assert.equal(hiddenKitPartsForEquipmentType("HAT").size, 0, "hats include the player head model by default");
+    assert.equal(hiddenKitPartsForEquipmentType("FULL_HELMET", -1, -1).size, 0, "explicit wearPos2=-1 keeps head on open hats even if gameplay says FULL_HELMET (e.g. Top hat)");
+    assert.equal(hiddenKitPartsForEquipmentType("MASK", -1, -1).size, 0, "explicit wearPos2=-1 keeps head on tiaras/masks");
+    assert.equal(hiddenKitPartsForEquipmentType("COIF", -1, -1).size, 0, "explicit wearPos2=-1 keeps head on cache-only open hats");
+    assert.deepEqual([...hiddenKitPartsForEquipmentType("MED_HELMET")], [0]);
+    assert.deepEqual([...hiddenKitPartsForEquipmentType("FULL_HELMET")], [0, 1]);
+    assert.deepEqual([...hiddenKitPartsForEquipmentType("HOODED_CAPE")], [0]);
+    assert.deepEqual([...hiddenKitPartsForEquipmentType("PLATEBODY")], [2, 3]);
+    assert.deepEqual([...hiddenKitPartsForEquipmentType("BODY", 6)], [2, 3], "BODY with wearPos2=6 hides both torso and arms");
+    assert.deepEqual([...hiddenKitPartsForEquipmentType("BODY", -1)], [2], "sleeveless BODY keeps arms visible");
+    assert.deepEqual([...hiddenKitPartsForEquipmentType("HAT", 8, 11)], [0, 1], "wearPos3=11 hides jaw/beard");
+
+    // Inspect omits default -1 wearPos2/wearPos3 fields; hydrateItemDraft must keep them -1 so open hats show the head
+    const topHatDraft = hydrateItemDraft(
+        50056,
+        {
+            kind: "item",
+            id: 12432,
+            exists: true,
+            name: "Top hat",
+            label: "Item",
+            values: { name: "Top hat", model: 28516, maleModel: 28517, femaleModel: 28517, wearPos: 0 },
+        },
+        {
+            kind: "item",
+            id: 12432,
+            name: "Top hat",
+            examine: "Very dapper.",
+            equipmentType: "FULL_HELMET",
+            weaponInterface: "",
+            doubleHanded: false,
+            stackable: false,
+            tradeable: true,
+            dropable: true,
+            sellable: true,
+            value: 100,
+            highAlch: 60,
+            lowAlch: 40,
+            weight: 0.5,
+            attackSpeed: 4,
+            attackRange: 1,
+            bonuses: Array(14).fill(0),
+            requirements: Array(24).fill(0),
+            specialAttack: null,
+        },
+    );
+    assert.equal(topHatDraft.wearPos2, -1, "preserves omitted cache wearPos2=-1 on open hats instead of hiding head");
+    assert.equal(topHatDraft.wearPos3, -1, "preserves omitted cache wearPos3=-1 on open hats instead of hiding jaw");
+    assert.equal(hiddenKitPartsForEquipmentType(topHatDraft.equipmentType, topHatDraft.wearPos2, topHatDraft.wearPos3).size, 0);
+    assert.equal(buildCustomItemJsonPayload(topHatDraft).objType.wearPos2, -1, "saving an open hat preserves wearPos2=-1");
+
+    const topDraft = hydrateItemDraft(
+        50055,
+        {
+            kind: "item",
+            id: 10551,
+            exists: true,
+            name: "Fighter torso",
+            label: "Item",
+            values: { name: "Fighter torso", model: 20000, maleModel: 20001, femaleModel: 20001, wearPos: 4, wearPos2: 6 },
+        },
+        null,
+    );
+    assert.equal(topDraft.equipmentType, "PLATEBODY");
+    assert.equal(topDraft.wearPos2, 6);
+    assert.equal(buildCustomItemJsonPayload(topDraft).objType.wearPos2, 6, "preserves wearPos2=6 when saving custom tops");
+
+    // Non-weapon wearable gear gets full movement, combat, cast, block, shield-raise and death animations
+    const shieldGearOptions = buildItemPreviewAnimations(
+        {
+            ...baseDraft,
+            equipmentType: "SHIELD",
+            weaponInterface: "",
+            baseWeaponInterface: "",
+            inventoryActions: [null, "Wield", null, null, "Drop"],
+            standAnim: 808,
+            walkAnim: 819,
+            runAnim: 824,
+            blockAnim: 424,
+            attackAnims: [],
+        },
+        ifaceMap,
+        null,
+    );
+    assert.deepEqual(
+        shieldGearOptions.map((opt) => [opt.key, opt.sequenceId]),
+        [
+            ["idle", 808],
+            ["walk", 819],
+            ["run", 824],
+            ["attack:0", 422],
+            ["attack:1", 423],
+            ["attack:2", 390],
+            ["attack:3", 711],
+            ["block", 424],
+            ["shield_block", 1156],
+            ["death", 836],
+            ["none", undefined],
+        ],
+    );
+
+    // previewFrameCount takes the longer of player sequence and spotanim sequence
+    const mockClient = {
+        seqTypeLoader: {
+            load: (id: number) => (id === 7644 ? { frameIds: new Array(14).fill(1) } : id === 5000 ? { frameIds: new Array(22).fill(1) } : undefined),
+        },
+        spotAnimTypeLoader: {
+            load: (id: number) => (id === 1211 ? { sequenceId: 5000 } : undefined),
+        },
+    } as any;
+    assert.equal(previewFrameCount(mockClient, 7644, 1211), 22);
+    assert.equal(previewFrameCount(mockClient, 7644, undefined), 14);
+});
+
+test("custom NPC chathead cropping, centering, widget params, and draft serialization", () => {
+    // Build a synthetic 2-triangle model: face 0 is the head (y = -200..-160), face 1 is the feet (y = -20..0)
+    const md = new ModelData();
+    md.verticesCount = 6;
+    md.usedVertexCount = 6;
+    md.verticesX = new Int32Array([-20, 20, 0, -20, 20, 0]);
+    md.verticesY = new Int32Array([-200, -200, -160, -20, -20, 0]);
+    md.verticesZ = new Int32Array([-10, -10, 10, -10, -10, 10]);
+    md.faceCount = 2;
+    md.indices1 = new Int32Array([0, 3]);
+    md.indices2 = new Int32Array([1, 4]);
+    md.indices3 = new Int32Array([2, 5]);
+    md.faceColors = new Uint16Array([100, 200]);
+
+    const bounds = cropAndCenterModelDataForChathead(md, { cropBottom: 60, cropTop: 0, cropBack: 0 });
+    assert.equal(md.faceCount, 1, "crops out lower body triangles below the head cut");
+    assert.equal(md.faceColors[0], 100, "preserves head face attributes");
+    assert.equal(bounds.keptFaces, 1);
+    assert.equal(bounds.height, 40, "measures tight height of only the kept head");
+    // Head was centered from y=-200..-160 (center -180) to y=-20..20
+    assert.equal(md.verticesY[0], -20, "centers cropped head vertically at origin");
+    assert.equal(md.verticesY[2], 20);
+
+    // Widget params suppress incompatible human dialogue sequence 588 when animationId is -1
+    const staticParams = customChatheadWidgetParams(bounds, {
+        source: "body", cropBottom: 60, cropTop: 0, cropBack: 0, zoom: 120, yaw: 15, pitch: 5, offsetX: 4, offsetY: -6, animationId: -1,
+    }, { widget: { width: 64, height: 64 }, zoom3d: 512, sequenceId: 588, sequenceFrame: 3 });
+    assert.equal(staticParams.sequenceId, undefined, "clears human chathead animation when animationId is -1");
+    assert.equal(staticParams.depthTest, true);
+    assert.equal(staticParams.offsetX2d, 4);
+    assert.equal(staticParams.offsetY2d, -6);
+
+    const animParams = customChatheadWidgetParams(bounds, {
+        source: "body", cropBottom: 60, cropTop: 0, cropBack: 0, zoom: 100, yaw: 0, pitch: 0, offsetX: 0, offsetY: 0, animationId: 7053,
+    }, { widget: { width: 64, height: 64 }, zoom3d: 512, sequenceId: 588, sequenceFrame: 3 });
+    assert.equal(animParams.sequenceId, 7053, "uses authored chathead animation when set");
+    assert.equal(animParams.sequenceFrame, 3);
+
+    // Custom NPC draft round-trip preserves customChathead
+    const customNpc = createBlankNpcDraft(50100);
+    customNpc.name = "Void beast";
+    customNpc.modelIds = [{ source: "cache", id: 28000 }];
+    customNpc.customChathead = {
+        ...createDefaultNpcChatheadDraft("body"),
+        cropBottom: 48,
+        cropBack: 35,
+        zoom: 125,
+        yaw: 20,
+    };
+    const customPayload = buildCustomNpcJsonPayload(customNpc);
+    assert.equal(customPayload.chathead?.source, "body");
+    assert.equal(customPayload.chathead?.cropBottom, 48);
+    assert.equal(customPayload.chathead?.cropBack, 35);
+    const rehydratedCustom = hydrateNpcFromCustomRow(
+        { id: 50100, npcType: customPayload.npcType, npcDef: customPayload.npcDef, chathead: customPayload.chathead ?? undefined },
+        null,
+        null,
+        new Map(),
+    );
+    assert.equal(rehydratedCustom.customChathead?.cropBack, 35);
+    assert.equal(rehydratedCustom.customChathead?.zoom, 125);
 });

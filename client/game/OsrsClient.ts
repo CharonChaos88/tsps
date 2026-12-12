@@ -6180,18 +6180,25 @@ export class OsrsClient {
 
     /** Resolve the selected world's appearance alongside the cache download. */
     prepareLoginScreen(): Promise<void> {
-        setServerUrl(
-            `${this.loginState.serverSecure ? "wss" : "ws"}://${this.loginState.serverAddress}`,
-            this.loginState.serverTransport === "webrtc" &&
-                this.loginState.serverSignalUrl &&
-                this.loginState.serverWorldId
-                ? {
-                      signalUrl: this.loginState.serverSignalUrl,
-                      worldId: this.loginState.serverWorldId,
-                      iceServers: this.loginState.serverIceServers,
-                  }
-                : null,
-        );
+        const isCacheEditor = typeof window !== "undefined"
+            && new URLSearchParams(window.location.search).get("cache") === "1";
+        if (isCacheEditor && this.loginState.serverTransport === "webrtc") {
+            // The cache editor never opens a WebRTC game socket; keep it on the active HTTP/WS server.
+            setServerUrl(getDefaultWsUrl(), null);
+        } else {
+            setServerUrl(
+                `${this.loginState.serverSecure ? "wss" : "ws"}://${this.loginState.serverAddress}`,
+                this.loginState.serverTransport === "webrtc" &&
+                    this.loginState.serverSignalUrl &&
+                    this.loginState.serverWorldId
+                    ? {
+                          signalUrl: this.loginState.serverSignalUrl,
+                          worldId: this.loginState.serverWorldId,
+                          iceServers: this.loginState.serverIceServers,
+                      }
+                    : null,
+            );
+        }
         void this.loginState.refreshServerName();
         return this.loginRenderer.refreshClientBackground();
     }

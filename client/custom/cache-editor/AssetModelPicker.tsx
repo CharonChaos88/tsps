@@ -58,9 +58,28 @@ export function AssetModelPicker({
 
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const rendererRef = useRef<PreviewRenderer | null>(null);
-    const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
+    const dragRef = useRef<{ pointerId: number; button: number; x: number; y: number; yaw: number; pitch: number; zoom: number; moved: boolean } | null>(null);
     const fileRef = useRef<HTMLInputElement | null>(null);
     const defSearchGen = useRef(0);
+
+    const suppressNextWindowContextMenu = useCallback(() => {
+        const block = (event: MouseEvent) => { event.preventDefault(); };
+        window.addEventListener("contextmenu", block, { capture: true, once: true });
+        window.setTimeout(() => window.removeEventListener("contextmenu", block, true), 400);
+    }, []);
+
+    useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const handleWheel = (event: WheelEvent) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const factor = event.deltaY > 0 ? 0.9 : 1.1;
+            setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * factor)) }));
+        };
+        canvas.addEventListener("wheel", handleWheel, { passive: false });
+        return () => canvas.removeEventListener("wheel", handleWheel);
+    }, []);
 
     const callAuthoring = useCallback(async (path: string, body?: unknown) => {
         if (!authoring) throw new Error("Start the server with CACHE_EDITOR_ENABLED=1 to browse local asset files.");
@@ -476,29 +495,49 @@ export function AssetModelPicker({
                             className="cache-editor-preview-canvas"
                             width={280}
                             height={280}
-                            style={{ width: 280, height: 280, background: "#0b0d11", border: "1px solid #262a33", cursor: "grab", touchAction: "none" }}
-                            onPointerDown={(event) => { dragRef.current = { x: event.clientX, y: event.clientY, yaw: view.yaw, pitch: view.pitch }; event.currentTarget.setPointerCapture(event.pointerId); }}
+                            style={{ width: 280, height: 280, background: "radial-gradient(circle at 50% 42%, #232734 0%, #141720 68%, #0d0f15 100%)", border: "1px solid #262a33", cursor: "grab", touchAction: "none", overscrollBehavior: "contain" }}
+                            onContextMenu={(event) => event.preventDefault()}
+                            onPointerDown={(event) => {
+                                if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
+                                event.preventDefault();
+                                dragRef.current = { pointerId: event.pointerId, button: event.button, x: event.clientX, y: event.clientY, yaw: view.yaw, pitch: view.pitch, zoom: view.zoom, moved: false };
+                                event.currentTarget.setPointerCapture?.(event.pointerId);
+                            }}
                             onPointerMove={(event) => {
                                 const drag = dragRef.current;
-                                if (!drag) return;
+                                if (!drag || drag.pointerId !== event.pointerId) return;
+                                const dx = event.clientX - drag.x;
+                                const dy = event.clientY - drag.y;
+                                if (!drag.moved && Math.hypot(dx, dy) >= 4) drag.moved = true;
+                                if (drag.button === 2) {
+                                    const nextZoom = Math.max(0.25, Math.min(6, drag.zoom * Math.exp(-dy * 0.012)));
+                                    setView((current) => ({ ...current, zoom: nextZoom }));
+                                    return;
+                                }
                                 setView((current) => ({
                                     ...current,
-                                    yaw: drag.yaw + (event.clientX - drag.x) * 0.6,
-                                    pitch: Math.max(-80, Math.min(80, drag.pitch + (event.clientY - drag.y) * 0.6)),
+                                    yaw: drag.yaw + dx * 0.6,
+                                    pitch: Math.max(-80, Math.min(80, drag.pitch + dy * 0.6)),
                                 }));
                             }}
-                            onPointerUp={(event) => { dragRef.current = null; event.currentTarget.releasePointerCapture?.(event.pointerId); }}
-                            onPointerCancel={() => { dragRef.current = null; }}
-                            onWheel={(event) => {
-                                event.preventDefault();
-                                const factor = event.deltaY > 0 ? 0.9 : 1.1;
-                                setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * factor)) }));
+                            onPointerUp={(event) => {
+                                const drag = dragRef.current;
+                                if (!drag || drag.pointerId !== event.pointerId) return;
+                                if (drag.button === 2) {
+                                    suppressNextWindowContextMenu();
+                                    if (!drag.moved) {
+                                        setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * 1.2)) }));
+                                    }
+                                }
+                                dragRef.current = null;
+                                event.currentTarget.releasePointerCapture?.(event.pointerId);
                             }}
+                            onPointerCancel={() => { dragRef.current = null; }}
                             onDoubleClick={() => setView({ yaw: 0, pitch: 0, zoom: 1 })}
                         />
                         {previewStatus ? <p className="cache-editor-preview-warning">{previewStatus}</p> : null}
                         <div className="maker-picker-preview-controls">
-                            <span className="cache-editor-help">Drag to orbit · scroll to zoom</span>
+                            <span className="cache-editor-help">Left-drag rotate · Right-click/drag or scroll zoom</span>
                             <button type="button" className="cache-editor-secondary-button" onClick={() => setView({ yaw: 0, pitch: 0, zoom: 1 })}>Reset view</button>
                         </div>
                         {selected?.source === "library" && !selected.storedId ? (

@@ -223,6 +223,11 @@ export class Model2DRenderer {
         return { canvas: can, offsetX: (sw / 2) | 0, offsetY: (sh / 2) | 0 };
     }
 
+    /** Applies a cache or skeletal sequence frame to a lit Model, returning the animated copy. */
+    animateModel(model: Model, sequenceId?: number, sequenceFrame?: number): Model {
+        return this.applySequence(model, sequenceId, sequenceFrame);
+    }
+
     private applySequence(model: Model, sequenceId?: number, sequenceFrame?: number): Model {
         if (sequenceId == null || sequenceId < 0 || !this.seqTypeLoader) {
             return model;
@@ -974,7 +979,7 @@ export class Model2DRenderer {
         // A layered player composite needs opaque geometry to establish the depth buffer
         // before translucent equipment is blended over it. Keep each pass in the existing
         // depth/layer order so translucent faces still blend back-to-front.
-        if (model.faceRenderLayers && model.faceAlphas) {
+        if ((model.faceRenderLayers || depthTest) && model.faceAlphas) {
             const opaqueFaces: number[] = [];
             const translucentFaces: number[] = [];
             for (const face of drawOrder) {

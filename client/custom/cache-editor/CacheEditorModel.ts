@@ -72,7 +72,15 @@ export const npcDropsPath = (params?: { npcId?: number; tableId?: string; q?: st
     return `/api/cache-npc-drops${qs ? `?${qs}` : ""}`;
 };
 
-export type SpecialWeaponRow = { id: number; name: string; specialId: string; energy: number };
+export type SpecialWeaponRow = {
+    id: number;
+    name: string;
+    specialId: string;
+    energy: number;
+    animationId?: number | null;
+    graphicId?: number | null;
+    graphicHeight?: number;
+};
 
 /** Decodes a base64 model payload into Int8Array bytes for ModelData.decode. */
 export function base64ToInt8Array(data: string): Int8Array {

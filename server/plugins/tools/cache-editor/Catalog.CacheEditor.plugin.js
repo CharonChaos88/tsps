@@ -9,6 +9,9 @@ const Assets = require("./Assets.CacheEditor.cjs");
 const CustomFiles = require("./CustomFiles.CacheEditor.cjs");
 const ShopsStore = require("./Shops.CacheEditor.cjs");
 const DropsStore = require("./Drops.CacheEditor.cjs");
+const SpecialPreview = require("./SpecialPreview.CacheEditor.cjs");
+
+const SERVER_ROOT = path.resolve(__dirname, "../../..");
 
 function need(query, name) {
   const value = query.get(name);
@@ -51,12 +54,25 @@ function weaponInterfaceName(core, iface) {
   return "";
 }
 
-function equipmentTypeName(core, eqType) {
+function equipmentTypeName(core, eqType, cached) {
   if (!eqType || !core.EquipmentType) return "NONE";
   for (const [key, value] of Object.entries(core.EquipmentType)) {
     if (value === eqType) return key;
   }
   const slot = typeof eqType.getSlot === "function" ? eqType.getSlot() : -1;
+  const wp2 = Number.isInteger(cached?.wearPos2) ? cached.wearPos2 : -1;
+  const wp3 = Number.isInteger(cached?.wearPos3) ? cached.wearPos3 : -1;
+  if (slot === 0) {
+    if (wp2 === 11 || wp3 === 11) return "FULL_HELMET";
+    if (wp2 === 8 || wp3 === 8) return "MED_HELMET";
+    return "HAT";
+  }
+  if (slot === 1) {
+    return wp2 === 8 || wp3 === 8 ? "HOODED_CAPE" : "CAPE";
+  }
+  if (slot === 4) {
+    return wp2 === 6 || wp3 === 6 ? "PLATEBODY" : "BODY";
+  }
   for (const [key, value] of Object.entries(core.EquipmentType)) {
     if (typeof value?.getSlot === "function" && value.getSlot() === slot) return key;
   }
@@ -70,6 +86,8 @@ function describeGameplay(core, kind, id) {
     const cached = core.CacheDefinitions.getItem(id);
     const special = core.CombatSpecial?.getForWeaponId?.(id);
     const weaponInterfaces = Object.keys(core.WeaponInterfaces ?? {}).filter((key) => typeof core.WeaponInterfaces[key] === "object" && core.WeaponInterfaces[key] !== null).sort();
+    const weaponInterfaceAnimations = SpecialPreview.describeWeaponInterfaceAnimations(core, SERVER_ROOT);
+    const animations = SpecialPreview.describeItemAnimations(core, id, SERVER_ROOT);
     const rawReqs = Array.isArray(def?.getRequirements?.()) ? def.getRequirements() : Array.isArray(def?.requirements) ? def.requirements : [];
     const rawBonuses = Array.isArray(def?.getBonuses?.()) ? def.getBonuses() : Array.isArray(def?.bonuses) ? def.bonuses : [];
     return {
@@ -77,9 +95,11 @@ function describeGameplay(core, kind, id) {
       id,
       name: def?.getName?.() || cached?.name || "",
       examine: def?.getExamine?.() || cached?.examine || "",
-      equipmentType: equipmentTypeName(core, def?.getEquipmentType?.() ?? def?.equipmentType),
+      equipmentType: equipmentTypeName(core, def?.getEquipmentType?.() ?? def?.equipmentType, cached),
       weaponInterface: weaponInterfaceName(core, def?.getWeaponInterface?.() ?? def?.weaponInterface),
       weaponInterfaces,
+      weaponInterfaceAnimations,
+      animations,
       doubleHanded: Boolean(def?.isDoubleHanded?.() ?? def?.doubleHanded),
       stackable: Boolean(def?.isStackable?.() ?? def?.stackable),
       tradeable: Boolean(def?.isTradeable?.() ?? def?.tradeable),
@@ -146,7 +166,16 @@ function listSpecialWeapons(core, queryText = "") {
       const name = String(cached?.name || core.ItemDefinition?.forId?.(id)?.getName?.() || "").trim();
       if (!name || name === "null") continue;
       const energy = Number(special?.getDrainAmountForWeaponId?.(id) ?? special?.getDrainAmount?.() ?? 50) || 50;
-      byId.set(id, { id, name, specialId, energy });
+      const preview = SpecialPreview.resolveSpecialPreview(core, special, id, SERVER_ROOT);
+      byId.set(id, {
+        id,
+        name,
+        specialId,
+        energy,
+        animationId: preview.animationId,
+        graphicId: preview.graphicId,
+        graphicHeight: preview.graphicHeight,
+      });
     }
   }
   const needle = String(queryText ?? "").trim().toLowerCase();
@@ -205,6 +234,22 @@ function register(api) {
     }
   });
 
+  const pushChatheadsToPlayer = (player, includeEmpty = false) => {
+    if (!player?.getSession?.()) return;
+    const rows = CustomFiles.allNpcChatheads(root);
+    if (!includeEmpty && rows.length === 0) return;
+    player.getPacketSender().sendContentData("server", [{ key: "customNpcChatheads", rows }]);
+  };
+  const broadcastChatheads = () => {
+    const players = core.World?.getPlayers?.();
+    if (!players) return;
+    for (const player of players) {
+      if (player) pushChatheadsToPlayer(player, true);
+    }
+  };
+  api.onCustomEvent?.("cache-editor:npc-gameplay-saved", broadcastChatheads);
+  api.onCustomEvent?.("cache-editor:custom-npcs-saved", broadcastChatheads);
+
   // Every login replaces the client overlay, including an empty world.
   api.onPlayerLogin(({ player }) => {
     if (!player.getSession()) return;
@@ -212,6 +257,7 @@ function register(api) {
     for (const dataset of core.CacheDefinitions.getCustomDefinitionDatasets()) {
       sender.sendContentData("server", [dataset]);
     }
+    pushChatheadsToPlayer(player);
   });
   api.registerContentEndpoint("cache-kinds", () => ({ kinds: inspect.kinds(core) }));
   // Every custom model (custom items' and the model assets, including newly uploaded ones before

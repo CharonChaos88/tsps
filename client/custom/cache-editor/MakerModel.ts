@@ -4,7 +4,12 @@
  * be tested directly under tsx.
  */
 
-import type { CacheDefinition, OverlayRow } from "./CacheEditorModel";
+import type { CacheDefinition, OverlayRow, SpecialWeaponRow } from "./CacheEditorModel";
+import {
+    type CustomNpcChatheadConfig,
+    DEFAULT_CUSTOM_NPC_CHATHEAD,
+    normalizeCustomNpcChathead,
+} from "../npcs/CustomNpcChathead";
 
 /** Reference to a model assigned to a maker slot: cache ID, uploaded asset ID, or unloaded library path. */
 export type ModelSlotRef =
@@ -284,6 +289,26 @@ export function summarizeWeaponEffect(effect: WeaponEffect): string {
     }
 }
 
+export type ItemWeaponAttackAnim = { label: string; sequenceId: number };
+
+export type ItemAnimationProfile = {
+    stand: number;
+    walk: number;
+    run: number;
+    block: number;
+    attacks: ItemWeaponAttackAnim[];
+};
+
+export type ItemPreviewAnimationOption = {
+    key: string;
+    group: "stance" | "attack" | "special" | "none";
+    label: string;
+    shortLabel: string;
+    sequenceId?: number;
+    spotAnimId?: number;
+    spotAnimHeight?: number;
+};
+
 export type ServerItemGameplay = {
     kind: "item";
     id: number;
@@ -292,6 +317,8 @@ export type ServerItemGameplay = {
     equipmentType: string;
     weaponInterface: string;
     weaponInterfaces?: string[];
+    weaponInterfaceAnimations?: Record<string, ItemWeaponAttackAnim[]>;
+    animations?: ItemAnimationProfile;
     doubleHanded: boolean;
     stackable: boolean;
     tradeable: boolean;
@@ -356,6 +383,20 @@ export type ItemMakerDraft = {
     resizeZ: number;
     ambient: number;
     contrast: number;
+    // Worn model offsets (from cache ObjType, used for accurate base-model placement)
+    manwearXOff: number;
+    manwearYOff: number;
+    manwearZOff: number;
+    womanwearXOff: number;
+    womanwearYOff: number;
+    womanwearZOff: number;
+    // Weapon/player preview animations (from base ItemDefinition + weapon style)
+    baseWeaponInterface: string;
+    standAnim: number;
+    walkAnim: number;
+    runAnim: number;
+    blockAnim: number;
+    attackAnims: ItemWeaponAttackAnim[];
     // Inventory model camera
     zoom2d: number;
     xan2d: number;
@@ -373,6 +414,8 @@ export type ItemMakerDraft = {
     retextureTo: number[];
     // Base-item gameplay
     equipmentType: EquipmentSlotKey;
+    wearPos2: number;
+    wearPos3: number;
     weaponInterface: string;
     doubleHanded: boolean;
     attackSpeed: number;
@@ -395,6 +438,29 @@ export type ItemMakerDraft = {
     baseParams: Record<string, string | number>;
 };
 
+export type NpcCustomChatheadDraft = Omit<CustomNpcChatheadConfig, "modelIds"> & {
+    modelIds: ModelSlotRef[];
+};
+
+export function createDefaultNpcChatheadDraft(
+    source: "body" | "custom" = "body",
+    modelIds: ModelSlotRef[] = [],
+): NpcCustomChatheadDraft {
+    return {
+        ...DEFAULT_CUSTOM_NPC_CHATHEAD,
+        source,
+        modelIds: modelIds.map((ref) => ({ ...ref })),
+    };
+}
+
+export function cloneNpcChatheadDraft(draft: NpcCustomChatheadDraft | null | undefined): NpcCustomChatheadDraft | null {
+    if (!draft) return null;
+    return {
+        ...draft,
+        modelIds: draft.modelIds.map((ref) => ({ ...ref })),
+    };
+}
+
 export type NpcMakerDraft = {
     id: number;
     baseId: number | null;
@@ -403,6 +469,8 @@ export type NpcMakerDraft = {
     desc: string;
     modelIds: ModelSlotRef[];
     chatheadModelIds: ModelSlotRef[];
+    /** Optional created/framed chathead (works for both Custom NPCs and Regular NPCs without native chatheads). */
+    customChathead: NpcCustomChatheadDraft | null;
     size: number;
     widthScale: number;
     heightScale: number;
@@ -488,10 +556,26 @@ export function formatModelSlotRef(ref: ModelSlotRef | null): string {
     return `Cache model ${ref.id}`;
 }
 
-export function equipmentKeyFromWearPos(wearPos: unknown, wearPos2?: unknown): EquipmentSlotKey {
+export function equipmentKeyFromWearPos(wearPos: unknown, wearPos2?: unknown, wearPos3?: unknown): EquipmentSlotKey {
     if (wearPos === 3 && wearPos2 === 5) return "WEAPON";
+    if (wearPos === 4 && wearPos2 === 6) return "PLATEBODY";
+    if (wearPos === 0 && (wearPos2 === 11 || wearPos3 === 11)) return "FULL_HELMET";
     const found = (Object.entries(EQUIPMENT_SLOTS) as Array<[EquipmentSlotKey, number]>).find(([, slot]) => slot === wearPos);
     return found ? found[0] : "NONE";
+}
+
+/** Canonical OSRS wearPos2/wearPos3 body-kit coverage for an equipment slot key. */
+export function defaultWearCoverageForSlot(
+    slot: EquipmentSlotKey,
+    doubleHanded = false,
+): { wearPos2: number; wearPos3: number } {
+    if (slot === "WEAPON" && doubleHanded) return { wearPos2: 5, wearPos3: -1 };
+    if (slot === "PLATEBODY") return { wearPos2: 6, wearPos3: -1 };
+    if (slot === "FULL_HELMET" || slot === "MASK") return { wearPos2: 8, wearPos3: 11 };
+    if (slot === "MED_HELMET" || slot === "COIF" || slot === "HOODED_CAPE") {
+        return { wearPos2: 8, wearPos3: -1 };
+    }
+    return { wearPos2: -1, wearPos3: -1 };
 }
 
 export function defaultInventoryActionsForSlot(slot: EquipmentSlotKey): Array<string | null> {
@@ -522,6 +606,18 @@ export function createBlankItemDraft(id: number): ItemMakerDraft {
         resizeZ: 128,
         ambient: 0,
         contrast: 0,
+        manwearXOff: 0,
+        manwearYOff: 0,
+        manwearZOff: 0,
+        womanwearXOff: 0,
+        womanwearYOff: 0,
+        womanwearZOff: 0,
+        baseWeaponInterface: "",
+        standAnim: 808,
+        walkAnim: 819,
+        runAnim: 824,
+        blockAnim: 424,
+        attackAnims: [],
         zoom2d: 2000,
         xan2d: 0,
         yan2d: 0,
@@ -535,6 +631,8 @@ export function createBlankItemDraft(id: number): ItemMakerDraft {
         retextureFrom: [],
         retextureTo: [],
         equipmentType: "NONE",
+        wearPos2: -1,
+        wearPos3: -1,
         weaponInterface: "",
         doubleHanded: false,
         attackSpeed: 4,
@@ -565,6 +663,7 @@ export function createBlankNpcDraft(id: number): NpcMakerDraft {
         desc: "",
         modelIds: [],
         chatheadModelIds: [],
+        customChathead: null,
         size: 1,
         widthScale: 128,
         heightScale: 128,
@@ -678,6 +777,12 @@ export function hydrateItemDraft(
     draft.resizeZ = Number.isInteger(values.resizeZ) ? (values.resizeZ as number) : 128;
     draft.ambient = Number.isInteger(values.ambient) ? (values.ambient as number) : 0;
     draft.contrast = Number.isInteger(values.contrast) ? (values.contrast as number) : 0;
+    draft.manwearXOff = Number.isInteger(values.manwearXOff) ? (values.manwearXOff as number) : 0;
+    draft.manwearYOff = Number.isInteger(values.manwearYOff) ? (values.manwearYOff as number) : 0;
+    draft.manwearZOff = Number.isInteger(values.manwearZOff) ? (values.manwearZOff as number) : 0;
+    draft.womanwearXOff = Number.isInteger(values.womanwearXOff) ? (values.womanwearXOff as number) : 0;
+    draft.womanwearYOff = Number.isInteger(values.womanwearYOff) ? (values.womanwearYOff as number) : 0;
+    draft.womanwearZOff = Number.isInteger(values.womanwearZOff) ? (values.womanwearZOff as number) : 0;
 
     draft.zoom2d = Number.isInteger(values.zoom2d) ? (values.zoom2d as number) : 2000;
     draft.xan2d = Number.isInteger(values.xan2d) ? (values.xan2d as number) : 0;
@@ -688,10 +793,30 @@ export function hydrateItemDraft(
 
     const eqRaw = typeof gp.equipmentType === "string" && gp.equipmentType in EQUIPMENT_SLOTS
         ? (gp.equipmentType as EquipmentSlotKey)
-        : equipmentKeyFromWearPos(values.wearPos, values.wearPos2);
+        : equipmentKeyFromWearPos(values.wearPos, values.wearPos2, values.wearPos3);
     draft.equipmentType = eqRaw;
     draft.weaponInterface = typeof gp.weaponInterface === "string" ? gp.weaponInterface : "";
+    draft.baseWeaponInterface = typeof baseGameplay?.weaponInterface === "string" ? baseGameplay.weaponInterface : draft.weaponInterface;
     draft.doubleHanded = typeof gp.doubleHanded === "boolean" ? gp.doubleHanded : (values.wearPos === 3 && values.wearPos2 === 5);
+    const defaultCoverage = defaultWearCoverageForSlot(eqRaw, draft.doubleHanded);
+    // Inspect omits default -1 wearPos2/wearPos3 fields; when a real cache baseDef is present,
+    // an omitted field means -1 (no extra body-kit part hidden), not the slot's fallback coverage.
+    const hasCacheCoverage = Boolean(baseDef) || Number.isInteger(values.wearPos);
+    draft.wearPos2 = Number.isInteger(values.wearPos2)
+        ? (values.wearPos2 as number)
+        : (hasCacheCoverage ? -1 : defaultCoverage.wearPos2);
+    draft.wearPos3 = Number.isInteger(values.wearPos3)
+        ? (values.wearPos3 as number)
+        : (hasCacheCoverage ? -1 : defaultCoverage.wearPos3);
+
+    const anims = gp.animations ?? baseGameplay?.animations;
+    draft.standAnim = Number.isInteger(anims?.stand) && (anims!.stand >= 0) ? anims!.stand : 808;
+    draft.walkAnim = Number.isInteger(anims?.walk) && (anims!.walk >= 0) ? anims!.walk : 819;
+    draft.runAnim = Number.isInteger(anims?.run) && (anims!.run >= 0) ? anims!.run : 824;
+    draft.blockAnim = Number.isInteger(anims?.block) && (anims!.block >= 0) ? anims!.block : 424;
+    draft.attackAnims = Array.isArray(anims?.attacks)
+        ? anims!.attacks.filter((entry) => entry && Number.isInteger(entry.sequenceId) && entry.sequenceId > 0).map((entry) => ({ ...entry }))
+        : [];
 
     draft.inventoryActions = normalizeActions(values.inventoryActions, defaultInventoryActionsForSlot(eqRaw));
     draft.groundActions = normalizeActions(values.groundActions, [null, null, "Take", null, null]);
@@ -743,13 +868,21 @@ export function copyItemGameplayGroup(
     const next: ItemMakerDraft = { ...current, bonuses: [...current.bonuses], requirements: [...current.requirements], inventoryActions: [...current.inventoryActions] };
     if (group === "all" || group === "equipment") {
         next.equipmentType = donor.equipmentType;
+        next.wearPos2 = donor.wearPos2;
+        next.wearPos3 = donor.wearPos3;
         next.weaponInterface = donor.weaponInterface;
+        next.baseWeaponInterface = donor.baseWeaponInterface;
         next.doubleHanded = donor.doubleHanded;
         next.attackSpeed = donor.attackSpeed;
         next.attackRange = donor.attackRange;
         next.inventoryActions = [...donor.inventoryActions];
         next.specialFrom = donor.specialFrom;
         next.specialEnergy = donor.specialEnergy;
+        next.standAnim = donor.standAnim;
+        next.walkAnim = donor.walkAnim;
+        next.runAnim = donor.runAnim;
+        next.blockAnim = donor.blockAnim;
+        next.attackAnims = donor.attackAnims.map((entry) => ({ ...entry }));
     }
     if (group === "all" || group === "bonuses") {
         next.bonuses = [...donor.bonuses];
@@ -940,7 +1073,11 @@ export function buildItemSavePayload(
     if (invModel < 0) throw new Error("Select an inventory model for the custom item");
 
     const wearPos = EQUIPMENT_SLOTS[draft.equipmentType] ?? -1;
-    const wearPos2 = draft.equipmentType === "WEAPON" && draft.doubleHanded ? 5 : -1;
+    const defaultCov = defaultWearCoverageForSlot(draft.equipmentType, draft.doubleHanded);
+    const wearPos2 = draft.equipmentType === "WEAPON"
+        ? (draft.doubleHanded ? 5 : -1)
+        : (Number.isInteger(draft.wearPos2) ? draft.wearPos2 : defaultCov.wearPos2);
+    const wearPos3 = Number.isInteger(draft.wearPos3) ? draft.wearPos3 : defaultCov.wearPos3;
 
     // Encode equipment stat params in OSRS's canonical param IDs (matches ItemDefinition.ts).
     const params: Record<string, string | number> = { ...draft.baseParams };
@@ -978,6 +1115,12 @@ export function buildItemSavePayload(
         resizeX: Math.round(draft.resizeX || 128),
         resizeY: Math.round(draft.resizeY || 128),
         resizeZ: Math.round(draft.resizeZ || 128),
+        manwearXOff: Math.max(-512, Math.min(512, Math.round(draft.manwearXOff || 0))),
+        manwearYOff: Math.max(-512, Math.min(512, Math.round(draft.manwearYOff || 0))),
+        manwearZOff: Math.max(-512, Math.min(512, Math.round(draft.manwearZOff || 0))),
+        womanwearXOff: Math.max(-512, Math.min(512, Math.round(draft.womanwearXOff || 0))),
+        womanwearYOff: Math.max(-512, Math.min(512, Math.round(draft.womanwearYOff || 0))),
+        womanwearZOff: Math.max(-512, Math.min(512, Math.round(draft.womanwearZOff || 0))),
         ambient: Math.round(draft.ambient || 0),
         contrast: Math.round(draft.contrast || 0),
         zoom2d: Math.max(1, Math.round(draft.zoom2d || 2000)),
@@ -990,6 +1133,7 @@ export function buildItemSavePayload(
         weight: Number.isFinite(draft.weight) ? draft.weight : 0,
         wearPos,
         wearPos2,
+        ...(wearPos3 >= 0 ? { wearPos3 } : {}),
         stackability: draft.stackable ? 1 : 0,
         isTradable: draft.tradeable,
         isUntradable: !draft.tradeable,
@@ -1122,8 +1266,114 @@ export function duplicateItemDraft(source: ItemMakerDraft, nextId: number): Item
         bonuses: [...source.bonuses],
         requirements: [...source.requirements],
         effects: cloneWeaponEffects(source.effects),
+        attackAnims: source.attackAnims.map((entry) => ({ ...entry })),
         baseParams: { ...source.baseParams },
     };
+}
+
+/** Canonical OSRS human animations for testing wearable gear (armour, capes, helms, shields, boots, gloves). */
+const GEAR_PREVIEW_ACTIONS: ReadonlyArray<{ key: string; label: string; shortLabel: string; sequenceId: number }> = [
+    { key: "attack:0", label: "Punch (422)", shortLabel: "Punch", sequenceId: 422 },
+    { key: "attack:1", label: "Kick (423)", shortLabel: "Kick", sequenceId: 423 },
+    { key: "attack:2", label: "Slash swing (390)", shortLabel: "Slash", sequenceId: 390 },
+    { key: "attack:3", label: "Cast spell (711)", shortLabel: "Cast", sequenceId: 711 },
+];
+
+/** Builds the ordered animation list for previewing a worn weapon or piece of gear on a base player model. */
+export function buildItemPreviewAnimations(
+    draft: Pick<ItemMakerDraft, "equipmentType" | "weaponInterface" | "baseWeaponInterface" | "inventoryActions" | "standAnim" | "walkAnim" | "runAnim" | "blockAnim" | "attackAnims">,
+    weaponInterfaceAnimations: Readonly<Record<string, readonly ItemWeaponAttackAnim[]>>,
+    specialWeapon: SpecialWeaponRow | null,
+): ItemPreviewAnimationOption[] {
+    const stand = Number.isInteger(draft.standAnim) && draft.standAnim >= 0 ? draft.standAnim : 808;
+    const walk = Number.isInteger(draft.walkAnim) && draft.walkAnim >= 0 ? draft.walkAnim : 819;
+    const run = Number.isInteger(draft.runAnim) && draft.runAnim >= 0 ? draft.runAnim : 824;
+    const block = Number.isInteger(draft.blockAnim) && draft.blockAnim >= 0
+        ? draft.blockAnim
+        : (draft.equipmentType === "SHIELD" ? 1156 : 424);
+    const isWeapon = isWeaponDraft(draft);
+
+    const options: ItemPreviewAnimationOption[] = [
+        { key: "idle", group: "stance", label: `${isWeapon ? "Idle / Hold" : "Idle / Wear"} (${stand})`, shortLabel: "Idle", sequenceId: stand },
+        { key: "walk", group: "stance", label: `Walk (${walk})`, shortLabel: "Walk", sequenceId: walk },
+        { key: "run", group: "stance", label: `Run (${run})`, shortLabel: "Run", sequenceId: run },
+    ];
+
+    const ifaceAnims = draft.weaponInterface ? weaponInterfaceAnimations[draft.weaponInterface] : undefined;
+    const ifaceChanged = Boolean(draft.weaponInterface && draft.weaponInterface !== draft.baseWeaponInterface);
+    const resolvedAttacks: ItemWeaponAttackAnim[] = ifaceChanged && ifaceAnims?.length
+        ? [...ifaceAnims]
+        : (draft.attackAnims.length > 0
+            ? draft.attackAnims
+            : (ifaceAnims?.length
+                ? [...ifaceAnims]
+                : (isWeapon ? [{ label: "Attack", sequenceId: 422 }] : [])));
+
+    if (isWeapon) {
+        resolvedAttacks.forEach((attack, index) => {
+            if (!Number.isInteger(attack.sequenceId) || attack.sequenceId <= 0) return;
+            options.push({
+                key: `attack:${index}`,
+                group: "attack",
+                label: `Attack · ${attack.label} (${attack.sequenceId})`,
+                shortLabel: resolvedAttacks.length === 1 ? "Attack" : attack.label.split("/")[0].trim(),
+                sequenceId: attack.sequenceId,
+            });
+        });
+    } else {
+        for (const action of GEAR_PREVIEW_ACTIONS) {
+            options.push({
+                key: action.key,
+                group: "attack",
+                label: action.label,
+                shortLabel: action.shortLabel,
+                sequenceId: action.sequenceId,
+            });
+        }
+    }
+
+    options.push({
+        key: "block",
+        group: "stance",
+        label: `${draft.equipmentType === "SHIELD" ? "Shield block" : "Block"} (${block})`,
+        shortLabel: "Block",
+        sequenceId: block,
+    });
+    if (draft.equipmentType === "SHIELD" && block !== 1156) {
+        options.push({
+            key: "shield_block",
+            group: "stance",
+            label: "Shield raise (1156)",
+            shortLabel: "Shield",
+            sequenceId: 1156,
+        });
+    }
+    options.push({ key: "death", group: "stance", label: "Death (836)", shortLabel: "Death", sequenceId: 836 });
+
+    if (specialWeapon) {
+        const seqId = Number.isInteger(specialWeapon.animationId) && (specialWeapon.animationId as number) > 0
+            ? (specialWeapon.animationId as number)
+            : resolvedAttacks[0]?.sequenceId;
+        const gfxId = Number.isInteger(specialWeapon.graphicId) && (specialWeapon.graphicId as number) >= 0
+            ? (specialWeapon.graphicId as number)
+            : undefined;
+        const gfxHeight = Number.isInteger(specialWeapon.graphicHeight) ? (specialWeapon.graphicHeight as number) : 0;
+        const details = [
+            seqId !== undefined ? `seq ${seqId}` : null,
+            gfxId !== undefined ? `gfx ${gfxId}` : null,
+        ].filter(Boolean).join(" + ");
+        options.push({
+            key: "special",
+            group: "special",
+            label: `Special · ${specialWeapon.name}${details ? ` (${details})` : ""}`,
+            shortLabel: "Special",
+            ...(seqId !== undefined ? { sequenceId: seqId } : {}),
+            ...(gfxId !== undefined ? { spotAnimId: gfxId, spotAnimHeight: gfxHeight } : {}),
+        });
+    }
+
+    options.push({ key: "none", group: "none", label: "Still pose", shortLabel: "Still" });
+    return options;
 }
 
 /** Creates a duplicate of an NpcMakerDraft with a fresh custom ID and "(copy)" name suffix. */
@@ -1135,6 +1385,7 @@ export function duplicateNpcDraft(source: NpcMakerDraft, nextId: number): NpcMak
         name: baseName.endsWith(" (copy)") ? baseName : `${baseName} (copy)`,
         modelIds: source.modelIds.map((ref) => ({ ...ref })),
         chatheadModelIds: source.chatheadModelIds.map((ref) => ({ ...ref })),
+        customChathead: cloneNpcChatheadDraft(source.customChathead),
         actions: [...source.actions],
         recolorFrom: [...source.recolorFrom],
         recolorTo: [...source.recolorTo],
@@ -1160,6 +1411,7 @@ export type CustomNpcJsonRow = {
     baseNpcId?: number;
     npcType: Record<string, unknown>;
     npcDef?: Record<string, unknown>;
+    chathead?: CustomNpcChatheadConfig;
     models?: Record<string, string>;
 };
 
@@ -1330,6 +1582,15 @@ export function hydrateNpcFromCustomRow(
     draft.modelIds = rawModels.map((id) => modelRefWithPathMap(id, modelPathsById)).filter((entry): entry is ModelSlotRef => entry !== null);
     const rawHeads = Array.isArray(values.chatheadModelIds) ? values.chatheadModelIds : [];
     draft.chatheadModelIds = rawHeads.map((id) => modelRefWithPathMap(id, modelPathsById)).filter((entry): entry is ModelSlotRef => entry !== null);
+    const parsedChathead = normalizeCustomNpcChathead(row.chathead);
+    draft.customChathead = parsedChathead
+        ? {
+            ...parsedChathead,
+            modelIds: (parsedChathead.modelIds ?? [])
+                .map((id) => modelRefWithPathMap(id, modelPathsById))
+                .filter((entry): entry is ModelSlotRef => entry !== null),
+        }
+        : null;
     return draft;
 }
 
@@ -1352,7 +1613,11 @@ export function buildCustomItemJsonPayload(draft: ItemMakerDraft, baseItemLimit 
     if (!draft.model) throw new Error("Select a Drop / Inventory model for the custom item");
 
     const wearPos = EQUIPMENT_SLOTS[draft.equipmentType] ?? -1;
-    const wearPos2 = draft.equipmentType === "WEAPON" && draft.doubleHanded ? 5 : -1;
+    const defaultCov = defaultWearCoverageForSlot(draft.equipmentType, draft.doubleHanded);
+    const wearPos2 = draft.equipmentType === "WEAPON"
+        ? (draft.doubleHanded ? 5 : -1)
+        : (Number.isInteger(draft.wearPos2) ? draft.wearPos2 : defaultCov.wearPos2);
+    const wearPos3 = Number.isInteger(draft.wearPos3) ? draft.wearPos3 : defaultCov.wearPos3;
     const slotLibraryPaths: Record<string, string> = {};
     const slotValue = (field: string, ref: ModelSlotRef | null): number => {
         if (!ref) return -1;
@@ -1379,6 +1644,12 @@ export function buildCustomItemJsonPayload(draft: ItemMakerDraft, baseItemLimit 
         resizeX: Math.round(draft.resizeX || 128),
         resizeY: Math.round(draft.resizeY || 128),
         resizeZ: Math.round(draft.resizeZ || 128),
+        manwearXOff: Math.max(-512, Math.min(512, Math.round(draft.manwearXOff || 0))),
+        manwearYOff: Math.max(-512, Math.min(512, Math.round(draft.manwearYOff || 0))),
+        manwearZOff: Math.max(-512, Math.min(512, Math.round(draft.manwearZOff || 0))),
+        womanwearXOff: Math.max(-512, Math.min(512, Math.round(draft.womanwearXOff || 0))),
+        womanwearYOff: Math.max(-512, Math.min(512, Math.round(draft.womanwearYOff || 0))),
+        womanwearZOff: Math.max(-512, Math.min(512, Math.round(draft.womanwearZOff || 0))),
         ambient: Math.round(draft.ambient || 0),
         contrast: Math.round(draft.contrast || 0),
         zoom2d: Math.max(1, Math.round(draft.zoom2d || 2000)),
@@ -1391,6 +1662,7 @@ export function buildCustomItemJsonPayload(draft: ItemMakerDraft, baseItemLimit 
         weight: Number.isFinite(draft.weight) ? draft.weight : 0,
         wearPos,
         wearPos2,
+        ...(wearPos3 >= 0 ? { wearPos3 } : {}),
         stackability: draft.stackable ? 1 : 0,
         isTradable: draft.tradeable,
         inventoryActions: Array.from({ length: 5 }, (_, i) => draft.inventoryActions[i] ?? null),
@@ -1449,8 +1721,10 @@ export function buildCustomNpcJsonPayload(draft: NpcMakerDraft, baseNpcLimit = 5
     baseNpcId?: number;
     npcType: Record<string, unknown>;
     npcDef: Record<string, unknown>;
+    chathead?: CustomNpcChatheadConfig | null;
     modelLibraryPaths: Array<string | null>;
     chatheadLibraryPaths: Array<string | null>;
+    chatheadCustomLibraryPaths?: Array<string | null>;
 } {
     const name = draft.name.trim();
     if (!name) throw new Error("Give the custom NPC a name");
@@ -1533,14 +1807,50 @@ export function buildCustomNpcJsonPayload(draft: NpcMakerDraft, baseNpcLimit = 5
         deathAnim: Math.round(draft.deathAnim),
     };
 
+    let chatheadPayload: CustomNpcChatheadConfig | undefined;
+    let chatheadCustomLibraryPaths: Array<string | null> | undefined;
+    if (draft.customChathead) {
+        const ch = draft.customChathead;
+        const customIds: number[] = [];
+        const customPaths: Array<string | null> = [];
+        if (ch.source === "custom") {
+            if (!ch.modelIds.length) throw new Error("Add at least one model to the custom chathead, or switch source to NPC body model");
+            for (const ref of ch.modelIds) {
+                if (ref.source === "library") {
+                    customPaths.push(ref.path);
+                    customIds.push(ref.storedId ?? -1);
+                } else {
+                    customPaths.push(null);
+                    customIds.push(ref.id);
+                }
+            }
+            chatheadCustomLibraryPaths = customPaths;
+        }
+        chatheadPayload = {
+            source: ch.source,
+            ...(ch.source === "custom" ? { modelIds: customIds } : {}),
+            cropBottom: Math.max(0, Math.min(95, Math.round(ch.cropBottom || 0))),
+            cropTop: Math.max(0, Math.min(60, Math.round(ch.cropTop || 0))),
+            cropBack: Math.max(0, Math.min(80, Math.round(ch.cropBack || 0))),
+            zoom: Math.max(25, Math.min(400, Math.round(ch.zoom || 100))),
+            yaw: Math.max(-180, Math.min(180, Math.round(ch.yaw || 0))),
+            pitch: Math.max(-60, Math.min(60, Math.round(ch.pitch || 0))),
+            offsetX: Math.max(-128, Math.min(128, Math.round(ch.offsetX || 0))),
+            offsetY: Math.max(-128, Math.min(128, Math.round(ch.offsetY || 0))),
+            animationId: Math.max(-1, Math.min(65534, Math.round(ch.animationId ?? -1))),
+        };
+    }
+
     const validBase = draft.baseId !== null && Number.isInteger(draft.baseId) && draft.baseId >= 0 && draft.baseId < baseNpcLimit;
     return {
         id: draft.id,
         ...(validBase ? { baseNpcId: draft.baseId! } : {}),
         npcType,
         npcDef,
+        ...(chatheadPayload ? { chathead: chatheadPayload } : {}),
         modelLibraryPaths,
         chatheadLibraryPaths,
+        ...(chatheadCustomLibraryPaths ? { chatheadCustomLibraryPaths } : {}),
     };
 }
 
@@ -1551,6 +1861,7 @@ export type RegularNpcSummary = {
     hitpoints?: number;
     maxHit?: number;
     attackType?: string;
+    hasChathead?: boolean;
     edited: boolean;
 };
 
@@ -1589,6 +1900,8 @@ export type RegularNpcGameplayRow = {
     huntRange?: number;
     attackRange?: number;
     anims?: { attack?: number; block?: number; death?: number; spawn?: number | null };
+    chathead?: CustomNpcChatheadConfig | null;
+    chatheadLibraryPaths?: Array<string | null>;
 };
 
 /**
@@ -1647,6 +1960,15 @@ export function hydrateRegularNpcDraft(
     if (Number.isInteger(storedAnims?.attack ?? liveAnims?.attack)) draft.attackAnim = (storedAnims?.attack ?? liveAnims?.attack) as number;
     if (Number.isInteger(storedAnims?.block ?? liveAnims?.block)) draft.blockAnim = (storedAnims?.block ?? liveAnims?.block) as number;
     if (Number.isInteger(storedAnims?.death ?? liveAnims?.death)) draft.deathAnim = (storedAnims?.death ?? liveAnims?.death) as number;
+    const parsedChathead = normalizeCustomNpcChathead(storedRow?.chathead ?? live?.chathead);
+    draft.customChathead = parsedChathead
+        ? {
+            ...parsedChathead,
+            modelIds: (parsedChathead.modelIds ?? [])
+                .map(modelRefFromId)
+                .filter((entry): entry is ModelSlotRef => entry !== null),
+        }
+        : null;
     return draft;
 }
 
@@ -1654,6 +1976,39 @@ export function hydrateRegularNpcDraft(
 export function buildRegularNpcGameplayPayload(draft: NpcMakerDraft): RegularNpcGameplayRow & { id: number } {
     if (!Number.isInteger(draft.id) || draft.id < 0 || draft.id >= 50000) {
         throw new Error("Select a regular OSRS NPC (ID below 50000) to edit");
+    }
+    let chatheadPayload: CustomNpcChatheadConfig | null = null;
+    let chatheadLibraryPaths: Array<string | null> | undefined;
+    if (draft.customChathead) {
+        const ch = draft.customChathead;
+        const customIds: number[] = [];
+        const customPaths: Array<string | null> = [];
+        if (ch.source === "custom") {
+            if (!ch.modelIds.length) throw new Error("Add at least one model to the custom chathead, or switch source to NPC body model");
+            for (const ref of ch.modelIds) {
+                if (ref.source === "library") {
+                    customPaths.push(ref.path);
+                    customIds.push(ref.storedId ?? -1);
+                } else {
+                    customPaths.push(null);
+                    customIds.push(ref.id);
+                }
+            }
+            chatheadLibraryPaths = customPaths;
+        }
+        chatheadPayload = {
+            source: ch.source,
+            ...(ch.source === "custom" ? { modelIds: customIds } : {}),
+            cropBottom: Math.max(0, Math.min(95, Math.round(ch.cropBottom || 0))),
+            cropTop: Math.max(0, Math.min(60, Math.round(ch.cropTop || 0))),
+            cropBack: Math.max(0, Math.min(80, Math.round(ch.cropBack || 0))),
+            zoom: Math.max(25, Math.min(400, Math.round(ch.zoom || 100))),
+            yaw: Math.max(-180, Math.min(180, Math.round(ch.yaw || 0))),
+            pitch: Math.max(-60, Math.min(60, Math.round(ch.pitch || 0))),
+            offsetX: Math.max(-128, Math.min(128, Math.round(ch.offsetX || 0))),
+            offsetY: Math.max(-128, Math.min(128, Math.round(ch.offsetY || 0))),
+            animationId: Math.max(-1, Math.min(65534, Math.round(ch.animationId ?? -1))),
+        };
     }
     return {
         id: draft.id,
@@ -1692,5 +2047,7 @@ export function buildRegularNpcGameplayPayload(draft: NpcMakerDraft): RegularNpc
             block: Math.max(-1, Math.min(65534, Math.round(draft.blockAnim))),
             death: Math.max(-1, Math.min(65534, Math.round(draft.deathAnim))),
         },
+        chathead: chatheadPayload,
+        ...(chatheadLibraryPaths ? { chatheadLibraryPaths } : {}),
     };
 }

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getDefaultWsUrl } from "../../config/clientEnv";
 import { fetchContent, getContentApiBase } from "../../network/serverConnection/contentApi";
+import { setServerUrl } from "../../network/serverConnection/outgoing/connectionInfo";
+import { state as serverConnectionState } from "../../network/serverConnection/state";
 import { loadFromPayload } from "../../common/gamemode/GamemodeContentStore";
 import type { OsrsClient } from "../../game/OsrsClient";
 import { buildModelRecolorPairs, createPreviewRenderer, previewModels, previewSpec, scanModelColors, sequenceFrameCount, type ModelColorScan, type PreviewRenderer } from "./CacheEditorPreview";
@@ -166,7 +169,13 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
     const [view, setView] = useState({ yaw: 0, pitch: 0, zoom: 1 });
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const rendererRef = useRef<PreviewRenderer | null>(null);
-    const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
+    const dragRef = useRef<{ pointerId: number; button: number; x: number; y: number; yaw: number; pitch: number; zoom: number; moved: boolean } | null>(null);
+
+    const suppressNextWindowContextMenu = useCallback(() => {
+        const block = (event: MouseEvent) => { event.preventDefault(); };
+        window.addEventListener("contextmenu", block, { capture: true, once: true });
+        window.setTimeout(() => window.removeEventListener("contextmenu", block, true), 400);
+    }, []);
 
     // New element flow, and the element being edited.
     const [creating, setCreating] = useState<{ kind: string; name: string; id: number; revision?: string; base: CacheDefinition | null } | null>(null);
@@ -182,11 +191,24 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
     const [editableFields, setEditableFields] = useState<CacheField[]>([]);
     const [cell, setCell] = useState<{ field: string; text: string } | null>(null);
 
-    const [contentBase, setContentBase] = useState<string | undefined>(() => getContentApiBase());
+    const [contentBase, setContentBase] = useState<string | undefined>(() => {
+        const existing = getContentApiBase();
+        if (existing) return existing;
+        // Cache Editor never logs into a WebRTC game socket; if a remembered WebRTC world or blank URL
+        // cleared the HTTP content base, restore the active environment's default HTTP/WS server.
+        if (!serverConnectionState.socket?.fetchContent) {
+            setServerUrl(getDefaultWsUrl(), null);
+        }
+        return getContentApiBase();
+    });
     useEffect(() => {
         if (contentBase) return;
         const timer = window.setInterval(() => {
-            const base = getContentApiBase();
+            let base = getContentApiBase();
+            if (!base && !serverConnectionState.socket?.fetchContent) {
+                setServerUrl(getDefaultWsUrl(), null);
+                base = getContentApiBase();
+            }
             if (base) {
                 setContentBase(base);
                 window.clearInterval(timer);
@@ -868,6 +890,19 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
 
     useEffect(() => {
         if (tab !== "preview" || !canvasRef.current) return;
+        const canvas = canvasRef.current;
+        const handleWheel = (event: WheelEvent) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const factor = event.deltaY > 0 ? 0.9 : 1.1;
+            setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * factor)) }));
+        };
+        canvas.addEventListener("wheel", handleWheel, { passive: false });
+        return () => canvas.removeEventListener("wheel", handleWheel);
+    }, [shown, tab]);
+
+    useEffect(() => {
+        if (tab !== "preview" || !canvasRef.current) return;
         if (!client) { setPreviewError("No client attached, so the model renderer is unavailable"); return; }
         if (!clientReady) { setPreviewError("Waiting for the cache to load…"); return; }
         rendererRef.current ??= createPreviewRenderer(client);
@@ -1218,8 +1253,14 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                                 className="cache-editor-preview-canvas"
                                 width={340}
                                 height={340}
-                                style={{ width: 340, height: 340, background: "#0b0d11", border: "1px solid #262a33", cursor: "grab", touchAction: "none" }}
-                                onPointerDown={(event) => { assetDragRef.current = { x: event.clientX, y: event.clientY, yaw: assetView.yaw, pitch: assetView.pitch }; event.currentTarget.setPointerCapture(event.pointerId); }}
+                                style={{ width: 340, height: 340, background: "radial-gradient(circle at 50% 42%, #232734 0%, #141720 68%, #0d0f15 100%)", border: "1px solid #262a33", cursor: "grab", touchAction: "none" }}
+                                onContextMenu={(event) => event.preventDefault()}
+                                onPointerDown={(event) => {
+                                    if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
+                                    event.preventDefault();
+                                    assetDragRef.current = { x: event.clientX, y: event.clientY, yaw: assetView.yaw, pitch: assetView.pitch };
+                                    event.currentTarget.setPointerCapture?.(event.pointerId);
+                                }}
                                 onPointerMove={(event) => {
                                     const drag = assetDragRef.current;
                                     if (!drag) return;
@@ -1239,7 +1280,7 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                                 onDoubleClick={() => setAssetView({ yaw: 0, pitch: 0, zoom: 1 })}
                             />
                             <div style={{ marginTop: 8, display: "flex", gap: 8, alignItems: "center", color: "#7f8899" }}>
-                                <span>drag to orbit · wheel to zoom · double-click to reset</span>
+                                <span>left-drag orbit · right-click/drag or wheel zoom · double-click reset</span>
                                 <button type="button" className="cache-editor-secondary-button" style={styles.input} onClick={() => setAssetView({ yaw: 0, pitch: 0, zoom: 1 })}>reset view</button>
                             </div>
                         </div>
@@ -1458,24 +1499,44 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                                 ref={canvasRef}
                                 width={320}
                                 height={320}
-                                style={{ width: 320, height: 320, background: "#0b0d11", border: "1px solid #262a33", cursor: "grab", touchAction: "none" }}
-                                onPointerDown={(event) => { dragRef.current = { x: event.clientX, y: event.clientY, yaw: view.yaw, pitch: view.pitch }; event.currentTarget.setPointerCapture(event.pointerId); }}
+                                style={{ width: 320, height: 320, background: "radial-gradient(circle at 50% 42%, #232734 0%, #141720 68%, #0d0f15 100%)", border: "1px solid #262a33", cursor: "grab", touchAction: "none", overscrollBehavior: "contain" }}
+                                onContextMenu={(event) => event.preventDefault()}
+                                onPointerDown={(event) => {
+                                    if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
+                                    event.preventDefault();
+                                    dragRef.current = { pointerId: event.pointerId, button: event.button, x: event.clientX, y: event.clientY, yaw: view.yaw, pitch: view.pitch, zoom: view.zoom, moved: false };
+                                    event.currentTarget.setPointerCapture?.(event.pointerId);
+                                }}
                                 onPointerMove={(event) => {
                                     const drag = dragRef.current;
-                                    if (!drag) return;
+                                    if (!drag || drag.pointerId !== event.pointerId) return;
+                                    const dx = event.clientX - drag.x;
+                                    const dy = event.clientY - drag.y;
+                                    if (!drag.moved && Math.hypot(dx, dy) >= 4) drag.moved = true;
+                                    if (drag.button === 2) {
+                                        const nextZoom = Math.max(0.25, Math.min(6, drag.zoom * Math.exp(-dy * 0.012)));
+                                        setView((current) => ({ ...current, zoom: nextZoom }));
+                                        return;
+                                    }
                                     setView((current) => ({
                                         ...current,
-                                        yaw: drag.yaw + (event.clientX - drag.x) * 0.6,
-                                        pitch: Math.max(-80, Math.min(80, drag.pitch + (event.clientY - drag.y) * 0.6)),
+                                        yaw: drag.yaw + dx * 0.6,
+                                        pitch: Math.max(-80, Math.min(80, drag.pitch + dy * 0.6)),
                                     }));
                                 }}
-                                onPointerUp={(event) => { dragRef.current = null; event.currentTarget.releasePointerCapture?.(event.pointerId); }}
-                                onPointerCancel={() => { dragRef.current = null; }}
-                                onWheel={(event) => {
-                                    event.preventDefault();
-                                    const factor = event.deltaY > 0 ? 0.9 : 1.1;
-                                    setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * factor)) }));
+                                onPointerUp={(event) => {
+                                    const drag = dragRef.current;
+                                    if (!drag || drag.pointerId !== event.pointerId) return;
+                                    if (drag.button === 2) {
+                                        suppressNextWindowContextMenu();
+                                        if (!drag.moved) {
+                                            setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * 1.2)) }));
+                                        }
+                                    }
+                                    dragRef.current = null;
+                                    event.currentTarget.releasePointerCapture?.(event.pointerId);
                                 }}
+                                onPointerCancel={() => { dragRef.current = null; }}
                                 onDoubleClick={() => setView({ yaw: 0, pitch: 0, zoom: 1 })}
                             />
                             {shown.kind === "seq" && bodies && bodies.bodies.length > 0 ? (
@@ -1506,7 +1567,7 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                             ) : null}
                             <div style={{ marginTop: 6, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", color: "#7f8899" }}>
                                 {frames > 1 ? <button type="button" className="cache-editor-secondary-button" style={styles.input} onClick={() => setPlaying((current) => !current)}>{playing ? "Pause" : "Play"}</button> : null}
-                                <span>drag to orbit · wheel to zoom · double-click to reset</span>
+                                <span>left-drag orbit · right-click/drag or wheel zoom · double-click reset</span>
                                 <button style={styles.input} onClick={() => setView({ yaw: 0, pitch: 0, zoom: 1 })}>reset view</button>
                                 <span>{Math.round(view.yaw)}° / {Math.round(view.pitch)}° · {view.zoom.toFixed(2)}×</span>
                             </div>

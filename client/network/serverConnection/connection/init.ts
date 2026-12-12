@@ -21,6 +21,7 @@ import type { GameSocket } from "./GameSocket";
 import { send } from "./send";
 import { WebRtcGameSocket } from "./WebRtcGameSocket";
 import { CustomItemRegistry } from "../../../custom/items/CustomItemRegistry";
+import { CustomNpcChatheadRegistry } from "../../../custom/npcs/CustomNpcChatheadRegistry";
 import { resetServerSprites } from "../../../custom/sprites/ServerSprites";
 import { CustomModelRegistry } from "../../../custom/items/CustomModelRegistry";
 import { replaceDefinitionArchives } from "../../../custom/archives/ArchivedDefinitionStore";
@@ -54,6 +55,7 @@ export function initServerConnection(url: string = DEFAULT_URL): void {
     try {
         CustomItemRegistry.clear();
         CustomModelRegistry.clear();
+        CustomNpcChatheadRegistry.clear();
         CustomAnimationRegistry.clear();
         SampledAnimationRegistry.clear();
         replaceDefinitionArchives([]);

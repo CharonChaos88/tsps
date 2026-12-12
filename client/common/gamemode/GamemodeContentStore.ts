@@ -1,4 +1,5 @@
 import { GearVisualRegistry } from "../../custom/items/GearVisualRegistry";
+import { CustomNpcChatheadRegistry } from "../../custom/npcs/CustomNpcChatheadRegistry";
 import { SampledAnimationRegistry, type SampledAnimationRow } from "../../custom/animations/SampledAnimationRegistry";
 import type {
     LeagueMasteryChallengeRow,
@@ -498,6 +499,9 @@ export function loadFromPayload(payload: {
                         typeof row?.shape === "number" &&
                         typeof row?.rotation === "number",
                 );
+                break;
+            case "customNpcChatheads":
+                CustomNpcChatheadRegistry.replace(dataset.rows);
                 break;
             case "worldTerrainOverrides":
                 worldTerrainOverrides = (dataset.rows as WorldTerrainOverrideRow[]).filter(

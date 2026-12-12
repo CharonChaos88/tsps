@@ -1,4 +1,5 @@
 import { ClientState } from "../../../game/ClientState";
+import { CustomNpcChatheadRegistry } from "../../../custom/npcs/CustomNpcChatheadRegistry";
 import { resolveMapElement } from "../../../custom/sprites/CustomMapElement";
 import { hintArrow, hintArrowTileOffset, isHintArrowBlinkOn } from "../../../game/HintArrow";
 import type { InputManager } from "../../../game/InputManager";
@@ -3414,7 +3415,8 @@ export function renderWidgetTreeGL(glr: GLRenderer, root: Widget, opts: GLRender
                     return null;
                 }
             })();
-            const cacheSuffix = appearanceKey ? `:pa:${appearanceKey}` : "";
+            const chatheadSuffix = (w as any).isNpcChathead ? `:ch:${CustomNpcChatheadRegistry.revision}` : "";
+            const cacheSuffix = `${appearanceKey ? `:pa:${appearanceKey}` : ""}${chatheadSuffix}`;
             const isPlayerDesignPreview =
                 (((w.contentType ?? 0) | 0) === 327 || ((w.contentType ?? 0) | 0) === 328) &&
                 (((w.modelType ?? 0) | 0) === 5 || ((w.modelType ?? 0) | 0) === 7);

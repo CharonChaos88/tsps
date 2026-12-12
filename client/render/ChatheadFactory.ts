@@ -2,6 +2,11 @@ import { Model } from "../rs/model/Model";
 import { ModelData } from "../rs/model/ModelData";
 import type { ModelLoader } from "../rs/model/ModelLoader";
 import type { TextureLoader } from "../rs/texture/TextureLoader";
+import {
+    type BuiltCustomNpcChathead,
+    type CustomNpcChatheadConfig,
+    buildCustomNpcChatheadModel,
+} from "../custom/npcs/CustomNpcChathead";
 
 /**
  * Builds lit, scaled NPC chathead models with recolor/retexture applied.
@@ -9,6 +14,8 @@ import type { TextureLoader } from "../rs/texture/TextureLoader";
  */
 export class ChatheadFactory {
     private cache = new Map<number, Model>();
+    private customCache = new Map<number, BuiltCustomNpcChathead>();
+    private customCacheRevision = -1;
 
     constructor(
         private readonly modelLoader: ModelLoader,
@@ -69,7 +76,40 @@ export class ChatheadFactory {
         return model;
     }
 
+    getCustom(npcType: any, config: CustomNpcChatheadConfig, revision: number): BuiltCustomNpcChathead | undefined {
+        if (!npcType) return undefined;
+        if (this.customCacheRevision !== revision) {
+            this.customCache.clear();
+            this.customCacheRevision = revision;
+        }
+        const key = npcType.id | 0;
+        const cached = this.customCache.get(key);
+        if (cached) return cached;
+
+        const sourceIds: number[] = config.source === "custom" && Array.isArray(config.modelIds) && config.modelIds.length > 0
+            ? config.modelIds
+            : (Array.isArray(npcType.modelIds) ? npcType.modelIds : []);
+        if (!sourceIds.length) return undefined;
+
+        const built = buildCustomNpcChatheadModel(sourceIds, config, {
+            resolveModel: (id) => this.modelLoader.getModel(id),
+            textureLoader: this.textureLoader,
+            recolorFrom: npcType.recolorFrom,
+            recolorTo: npcType.recolorTo,
+            retextureFrom: npcType.retextureFrom,
+            retextureTo: npcType.retextureTo,
+            ambient: npcType.ambient,
+            contrast: npcType.contrast,
+            widthScale: npcType.widthScale,
+            heightScale: npcType.heightScale,
+        });
+        if (!built) return undefined;
+        this.customCache.set(key, built);
+        return built;
+    }
+
     clear(): void {
         this.cache.clear();
+        this.customCache.clear();
     }
 }

@@ -264,10 +264,53 @@ function editedNpcSummary(npcs) {
       hitpoints: Number.isInteger(entry.hitpoints) ? entry.hitpoints : undefined,
       maxHit: Number.isInteger(entry.maxHit) ? entry.maxHit : undefined,
       attackType: typeof entry.attackType === "string" ? entry.attackType.toUpperCase() : undefined,
+      hasChathead: Boolean(entry.chathead),
       edited: true,
     }))
     .filter((entry) => Number.isInteger(entry.id) && entry.id >= 0)
     .sort((left, right) => left.id - right.id);
+}
+
+const CHATHEAD_INT_LIMITS = {
+  cropBottom: [0, 95],
+  cropTop: [0, 60],
+  cropBack: [0, 80],
+  zoom: [25, 400],
+  yaw: [-180, 180],
+  pitch: [-60, 60],
+  offsetX: [-128, 128],
+  offsetY: [-128, 128],
+  animationId: [-1, 65534],
+};
+
+function normalizeNpcChathead(raw, npcId, resolvedModelIds = null) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw httpError(`NPC ${npcId}: chathead must be an object or null`);
+  }
+  const source = raw.source === "custom" ? "custom" : raw.source === "body" ? "body" : null;
+  if (!source) throw httpError(`NPC ${npcId}: chathead.source must be "body" or "custom"`);
+
+  const out = { source };
+  for (const [key, [min, max]] of Object.entries(CHATHEAD_INT_LIMITS)) {
+    const val = raw[key] === undefined ? (key === "zoom" ? 100 : key === "animationId" ? -1 : 0) : Number(raw[key]);
+    if (!Number.isInteger(val) || val < min || val > max) {
+      throw httpError(`NPC ${npcId}: chathead.${key} must be an integer ${min}..${max}`);
+    }
+    out[key] = val;
+  }
+  if (out.cropBottom + out.cropTop > 95) {
+    throw httpError(`NPC ${npcId}: chathead cropBottom + cropTop cannot exceed 95%`);
+  }
+  if (source === "custom") {
+    const ids = Array.isArray(resolvedModelIds)
+      ? resolvedModelIds
+      : (Array.isArray(raw.modelIds) ? raw.modelIds.map(Number) : []);
+    if (!ids.length || !ids.every((modelId) => Number.isInteger(modelId) && modelId >= 0)) {
+      throw httpError(`NPC ${npcId}: custom chathead needs at least one valid model ID`);
+    }
+    out.modelIds = ids;
+  }
+  return out;
 }
 
 function snapshotNpcGameplay(core, root, id = null) {
@@ -381,6 +424,29 @@ function saveRegularNpcGameplay(core, root, payload) {
     }
     : previous?.anims;
 
+  let nextChathead = previous?.chathead;
+  if (input.chathead === null) {
+    nextChathead = undefined;
+  } else if (input.chathead !== undefined) {
+    let resolvedIds = null;
+    if (input.chathead?.source === "custom") {
+      const rawIds = Array.isArray(input.chathead.modelIds) ? input.chathead.modelIds : [];
+      const libPaths = Array.isArray(input.chatheadLibraryPaths) ? input.chatheadLibraryPaths : [];
+      const count = Math.max(rawIds.length, libPaths.length);
+      resolvedIds = [];
+      for (let i = 0; i < count; i++) {
+        if (typeof libPaths[i] === "string" && libPaths[i].trim()) {
+          const imported = Assets.addAsset(root, { kind: "model", libraryPath: libPaths[i].trim() }, core);
+          resolvedIds.push(imported.asset.id);
+        } else {
+          const modelId = Number(rawIds[i]);
+          if (Number.isInteger(modelId) && modelId >= 0) resolvedIds.push(modelId);
+        }
+      }
+    }
+    nextChathead = normalizeNpcChathead(input.chathead, id, resolvedIds);
+  }
+
   const nextEntry = {
     ...(previous ?? {}),
     name: cached.name,
@@ -417,6 +483,8 @@ function saveRegularNpcGameplay(core, root, payload) {
     ...(input.attackRange !== undefined && Number(input.attackRange) >= 1 ? { attackRange: Number(input.attackRange) } : {}),
     ...(nextAnims && Object.keys(nextAnims).length > 0 ? { anims: nextAnims } : {}),
   };
+  if (nextChathead) nextEntry.chathead = nextChathead;
+  else delete nextEntry.chathead;
 
   doc.npcs[String(id)] = nextEntry;
   writeNpcCombatDefsAtomic(npcCombatDefsPath(root), doc);
@@ -844,6 +912,12 @@ function validateItemRow(core, row, allModelIds) {
       throw httpError(`Item ${id}: references missing custom model ${value}`);
     }
   }
+  for (const field of ["manwearXOff", "manwearYOff", "manwearZOff", "womanwearXOff", "womanwearYOff", "womanwearZOff"]) {
+    const value = objType[field];
+    if (value !== undefined && (!Number.isInteger(value) || value < -512 || value > 512)) {
+      throw httpError(`Item ${id}: objType.${field} must be an integer between -512 and 512`);
+    }
+  }
   if (row.itemDef !== undefined) {
     if (!row.itemDef || typeof row.itemDef !== "object" || Array.isArray(row.itemDef)) {
       throw httpError(`Item ${id}: itemDef must be an object`);
@@ -1034,7 +1108,14 @@ function resolveNpcModels(root, row, otherNpcs, allItems) {
 
   npcType.modelIds = resolveList(npcType.modelIds, row.modelLibraryPaths);
   npcType.chatheadModelIds = resolveList(npcType.chatheadModelIds, row.chatheadLibraryPaths);
-  return { npcType, models: ownModels };
+  let chathead;
+  if (row.chathead && typeof row.chathead === "object" && !Array.isArray(row.chathead)) {
+    const resolvedChatheadIds = row.chathead.source === "custom"
+      ? resolveList(row.chathead.modelIds, row.chatheadCustomLibraryPaths)
+      : null;
+    chathead = normalizeNpcChathead(row.chathead, row.id, resolvedChatheadIds);
+  }
+  return { npcType, models: ownModels, chathead };
 }
 
 function validateNpcRow(core, row, allModelIds) {
@@ -1060,9 +1141,12 @@ function validateNpcRow(core, row, allModelIds) {
   if (!npcType || typeof npcType !== "object" || Array.isArray(npcType)) throw httpError(`NPC ${id} is missing npcType`);
   if (typeof npcType.name !== "string" || !npcType.name.trim()) throw httpError(`NPC ${id} must have a non-empty name`);
   if (!Array.isArray(npcType.modelIds) || npcType.modelIds.length === 0) throw httpError(`NPC ${id} needs at least one body model`);
-  for (const modelId of [...npcType.modelIds, ...(npcType.chatheadModelIds ?? [])]) {
+  for (const modelId of [...npcType.modelIds, ...(npcType.chatheadModelIds ?? []), ...(row.chathead?.modelIds ?? [])]) {
     if (!Number.isInteger(modelId) || modelId < 0) throw httpError(`NPC ${id}: invalid model id ${String(modelId)}`);
     if (modelId >= 1000000 && !allModelIds.has(modelId)) throw httpError(`NPC ${id}: references missing custom model ${modelId}`);
+  }
+  if (row.chathead !== undefined) {
+    normalizeNpcChathead(row.chathead, id);
   }
   if (npcType.actions !== undefined) {
     if (!Array.isArray(npcType.actions) || npcType.actions.length > 5 || !npcType.actions.every((entry) => entry === null || typeof entry === "string")) {
@@ -1110,7 +1194,9 @@ function saveNpc(core, root, payload) {
       for (const [rawModelId, relPath] of Object.entries(removed.models)) {
         const modelId = Number(rawModelId);
         const stillUsed = remaining.find((entry) =>
-          (entry.npcType?.modelIds ?? []).includes(modelId) || (entry.npcType?.chatheadModelIds ?? []).includes(modelId));
+          (entry.npcType?.modelIds ?? []).includes(modelId)
+          || (entry.npcType?.chatheadModelIds ?? []).includes(modelId)
+          || (entry.chathead?.modelIds ?? []).includes(modelId));
         if (stillUsed) stillUsed.models = { ...(stillUsed.models ?? {}), [rawModelId]: relPath };
       }
     }
@@ -1125,12 +1211,13 @@ function saveNpc(core, root, payload) {
   const others = existing.filter((entry) => entry.id !== id);
   const allItems = readItems(root);
 
-  const { npcType, models } = resolveNpcModels(root, input, others, allItems);
+  const { npcType, models, chathead } = resolveNpcModels(root, input, others, allItems);
   const nextRow = {
     id,
     ...(input.baseNpcId !== undefined && input.baseNpcId !== null ? { baseNpcId: Number(input.baseNpcId) } : {}),
     npcType,
     ...(input.npcDef && Object.keys(input.npcDef).length > 0 ? { npcDef: input.npcDef } : {}),
+    ...(chathead ? { chathead } : {}),
     ...(Object.keys(models).length > 0 ? { models } : {}),
   };
 
@@ -1139,7 +1226,9 @@ function saveNpc(core, root, payload) {
       const modelId = Number(rawModelId);
       if (nextRow.models?.[rawModelId]) continue;
       const usedElsewhere = others.some((entry) =>
-        (entry.npcType?.modelIds ?? []).includes(modelId) || (entry.npcType?.chatheadModelIds ?? []).includes(modelId));
+        (entry.npcType?.modelIds ?? []).includes(modelId)
+        || (entry.npcType?.chatheadModelIds ?? []).includes(modelId)
+        || (entry.chathead?.modelIds ?? []).includes(modelId));
       if (usedElsewhere) nextRow.models = { ...(nextRow.models ?? {}), [rawModelId]: relPath };
     }
   }
@@ -1228,6 +1317,35 @@ function applyNpcGameplay(core, root) {
   return applied;
 }
 
+/** Collects custom chathead configs from both `npc-combat-defs.json` (regular NPCs) and `custom-npcs.json` (custom NPCs). */
+function allNpcChatheads(root) {
+  const byId = new Map();
+  try {
+    const doc = readNpcCombatDefs(root);
+    for (const [rawId, entry] of Object.entries(doc?.npcs ?? {})) {
+      const npcId = Number(rawId);
+      if (!Number.isInteger(npcId) || npcId < 0 || !entry?.chathead) continue;
+      try {
+        byId.set(npcId, { npcId, ...normalizeNpcChathead(entry.chathead, npcId) });
+      } catch {
+        // Ignore malformed chathead rows rather than failing login sync.
+      }
+    }
+  } catch { /* ignore unreadable npc-combat-defs */ }
+  try {
+    for (const entry of readNpcs(root)) {
+      const npcId = Number(entry?.id);
+      if (!Number.isInteger(npcId) || npcId < 0 || !entry?.chathead) continue;
+      try {
+        byId.set(npcId, { npcId, ...normalizeNpcChathead(entry.chathead, npcId) });
+      } catch {
+        // Ignore malformed chathead rows.
+      }
+    }
+  } catch { /* ignore unreadable custom-npcs */ }
+  return [...byId.values()].sort((left, right) => left.npcId - right.npcId);
+}
+
 module.exports = {
   CUSTOM_ITEMS_FILE,
   CUSTOM_NPCS_FILE,
@@ -1253,5 +1371,6 @@ module.exports = {
   applyNpcs,
   customNpcModels,
   applyNpcGameplay,
+  allNpcChatheads,
   revisionOf,
 };

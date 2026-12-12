@@ -8,6 +8,8 @@ import type { LocModelLoader } from "../../rs/config/loctype/LocModelLoader";
 import type { NpcModelLoader } from "../../rs/config/npctype/NpcModelLoader";
 import { ChatheadFactory } from "../../render/ChatheadFactory";
 import { PlayerChatheadFactory } from "../../render/PlayerChatheadFactory";
+import { customChatheadWidgetParams } from "../../custom/npcs/CustomNpcChathead";
+import { CustomNpcChatheadRegistry } from "../../custom/npcs/CustomNpcChatheadRegistry";
 import { WIDGET_MODEL_TYPE_LOC, WIDGET_MODEL_TYPE_NPC, widgetLocModel } from "../../render/render/init/widgetLocModel";
 import { ItemIconRenderer } from "../../ui/item/ItemIconRenderer";
 import { WidgetsOverlay, WidgetsContext } from "../../ui/devoverlay/WidgetsOverlay";
@@ -432,6 +434,22 @@ export function createWidgetsOverlay(host: WidgetsOverlayHost): WidgetsOverlay {
                                                         fitToWidget: { width: params.widget.width, height: params.widget.height, padding: 8 },
                                                     },
                                                 ) : undefined;
+                                            }
+                                            const customChathead =
+                                                (npcType ? CustomNpcChatheadRegistry.get(npcType.id) : undefined) ??
+                                                CustomNpcChatheadRegistry.get(npcTypeId);
+                                            if (npcType && customChathead) {
+                                                const builtCustom = host.chatheadFactory.getCustom(
+                                                    npcType,
+                                                    customChathead,
+                                                    CustomNpcChatheadRegistry.revision,
+                                                );
+                                                if (builtCustom) {
+                                                    return host.model2DRenderer.renderModelInstanceToCanvasExtents(
+                                                        builtCustom.model,
+                                                        customChatheadWidgetParams(builtCustom.bounds, customChathead, params),
+                                                    );
+                                                }
                                             }
                                             if (
                                                 npcType &&

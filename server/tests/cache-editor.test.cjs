@@ -921,6 +921,35 @@ test("WorldAdmin shortcuts expose NPC Maker and Item Maker, and cache-gameplay r
   assert.equal(whip.bonuses.length, 14);
   assert.equal(whip.requirements.length, 24);
   assert.ok(whip.weaponInterfaces.length > 5, "returns selectable weapon interfaces");
+  assert.equal(whip.animations.stand, 808);
+  assert.ok(Array.isArray(whip.weaponInterfaceAnimations.GODSWORD) && whip.weaponInterfaceAnimations.GODSWORD.length > 0, "returns attack animations per weapon interface");
+  assert.ok(whip.weaponInterfaceAnimations.WHIP.some((entry) => entry.sequenceId === 1658), "maps WHIP interface to whip attack sequence");
+
+  // With item-gameplay animations loaded on ItemDefinition (as on a live server), describeGameplay returns them directly.
+  const whipDef = ItemDefinition.forId(4151);
+  const populatedCore = {
+    ...fullCore,
+    ItemDefinition: {
+      forId: (id) => (id === 4151 ? {
+        getName: () => whipDef.getName(),
+        getExamine: () => whipDef.getExamine(),
+        getEquipmentType: () => EquipmentType.WEAPON,
+        getWeaponInterface: () => WeaponInterfaces.WHIP,
+        getStandAnim: () => 808,
+        getWalkAnim: () => 1660,
+        getRunAnim: () => 1661,
+        getBlockAnim: () => 1659,
+        getAttackAnim: () => -1,
+        getBonuses: () => whipDef.getBonuses(),
+        getRequirements: () => whipDef.getRequirements(),
+      } : ItemDefinition.forId(id)),
+    },
+  };
+  const populatedWhip = Catalog._test.describeGameplay(populatedCore, "item", 4151);
+  assert.equal(populatedWhip.animations.walk, 1660);
+  assert.equal(populatedWhip.animations.run, 1661);
+  assert.equal(populatedWhip.animations.block, 1659);
+  assert.ok(populatedWhip.animations.attacks.some((entry) => entry.sequenceId === 1658), "includes weapon attack animation");
 
   const goblin = Catalog._test.describeGameplay(fullCore, "npc", 3028);
   assert.equal(goblin.kind, "npc");
@@ -943,11 +972,22 @@ test("WorldAdmin shortcuts expose NPC Maker and Item Maker, and cache-gameplay r
     all: () => [
       { getId: () => "dragon_dagger", getIdentifiers: () => [1215, 5698], getDrainAmountForWeaponId: () => 25 },
       { getId: () => "abyssal_whip", getIdentifiers: () => [4151], getDrainAmountForWeaponId: () => 50 },
+      { getId: () => "armadyl_godsword", getIdentifiers: () => [11802], getDrainAmountForWeaponId: () => 50 },
     ],
   };
   const specialCore = { ...fullCore, CombatSpecial: fakeCombatSpecial };
   const allSpecials = Catalog._test.listSpecialWeapons(specialCore, "");
-  assert.deepEqual(allSpecials.weapons.map((w) => w.name), ["Abyssal whip", "Dragon dagger", "Dragon dagger(p++)"]);
+  assert.deepEqual(allSpecials.weapons.map((w) => w.name), ["Abyssal whip", "Armadyl godsword", "Dragon dagger", "Dragon dagger(p++)"]);
+  const ags = allSpecials.weapons.find((w) => w.id === 11802);
+  assert.equal(ags.animationId, 7644, "resolves Armadyl godsword special animation");
+  assert.equal(ags.graphicId, 1211, "resolves Armadyl godsword caster special graphic");
+  const dds = allSpecials.weapons.find((w) => w.id === 5698);
+  assert.equal(dds.animationId, 1062, "resolves Dragon dagger special animation");
+  assert.equal(dds.graphicId, 252, "resolves Dragon dagger caster special graphic");
+  assert.equal(dds.graphicHeight, 100, "resolves Dragon dagger graphic height (HIGH)");
+  const whipSpec = allSpecials.weapons.find((w) => w.id === 4151);
+  assert.equal(whipSpec.animationId, 1658, "resolves Abyssal whip special animation");
+  assert.equal(whipSpec.graphicId, null, "does not misclassify target-only graphic as caster graphic");
   assert.deepEqual(Catalog._test.listSpecialWeapons(specialCore, "dragon").weapons.map((w) => w.id), [1215, 5698]);
   assert.deepEqual(Catalog._test.listSpecialWeapons(specialCore, "5698").weapons.map((w) => w.name), ["Dragon dagger(p++)"]);
 });
@@ -1143,6 +1183,12 @@ test("custom-items and custom-npcs routes strictly write custom-items.json and c
         objType: {
           name: "Custom katana",
           examine: "Saved directly to custom-items.json.",
+          manwearXOff: 4,
+          manwearYOff: -12,
+          manwearZOff: 2,
+          womanwearXOff: 4,
+          womanwearYOff: -12,
+          womanwearZOff: 2,
           inventoryActions: [null, "Wield", null, null, "Drop"],
           groundActions: [null, null, "Take", null, null],
         },
@@ -1156,6 +1202,9 @@ test("custom-items and custom-npcs routes strictly write custom-items.json and c
     assert.equal(addedItem.body.saved.objType.model, 1000000);
     assert.equal(addedItem.body.saved.objType.maleModel, 1000001);
     assert.equal(addedItem.body.saved.objType.femaleModel, 1000001);
+    assert.equal(addedItem.body.saved.objType.manwearXOff, 4);
+    assert.equal(addedItem.body.saved.objType.manwearYOff, -12);
+    assert.equal(addedItem.body.saved.objType.womanwearZOff, 2);
     assert.deepEqual(addedItem.body.saved.models, { "1000000": "katana/drop.dat", "1000001": "katana/equip.dat" });
     assert.equal(fs.existsSync(path.join(root, "data/definitions/custom-definitions.json")), false, "never touches custom-definitions.json");
 
@@ -1198,6 +1247,18 @@ test("custom-items and custom-npcs routes strictly write custom-items.json and c
     });
     assert.equal(badEffect.status, 400);
     assert.match(badEffect.body.error, /unknown weapon effect/i);
+
+    // Reject out-of-range worn model offsets cleanly with HTTP 400.
+    const badOffset = await call("/custom-items", {
+      revision: overwritten.body.revision,
+      item: {
+        id: 50008,
+        baseItemId: 4587,
+        objType: { name: "Bad offset weapon", manwearYOff: 9999 },
+      },
+    });
+    assert.equal(badOffset.status, 400);
+    assert.match(badOffset.body.error, /manwearYOff/);
 
     // 3. Add and overwrite a custom NPC strictly in custom-npcs.json.
     const initNpcs = await call("/custom-npcs");
@@ -1631,6 +1692,103 @@ test("NPC drop editor authoring routes save, detach, and reset custom and regula
     assert.equal(fs.readFileSync(dumpFile, "utf8"), originalDumpText);
   } finally {
     server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("catalog gameplay endpoint classifies cache-only open hats as HAT instead of COIF", () => {
+  const Catalog = require("../plugins/tools/cache-editor/Catalog.CacheEditor.plugin.js");
+  const { EquipmentType } = require("../dist/game/model/EquipmentType");
+  const { ItemDefinition } = require("../dist/game/definition/ItemDefinition");
+  const fullCore = { ...core, EquipmentType, ItemDefinition, WeaponInterfaces: {}, CombatSpecial: {} };
+
+  // 1038 = Red partyhat (wearPos=0, wearPos2=-1, wearPos3=-1), 1147 = Rune med helm (wearPos2=8), 1163 = Rune full helm (wearPos2=8, wearPos3=11)
+  const partyhat = Catalog._test.describeGameplay(fullCore, "item", 1038);
+  const medHelm = Catalog._test.describeGameplay(fullCore, "item", 1147);
+  const fullHelm = Catalog._test.describeGameplay(fullCore, "item", 1163);
+  assert.equal(partyhat.equipmentType, "HAT", "open hats with wearPos2=-1 classify as HAT, not COIF");
+  assert.equal(medHelm.equipmentType, "MED_HELMET", "open-face helms with wearPos2=8 classify as MED_HELMET");
+  assert.equal(fullHelm.equipmentType, "FULL_HELMET", "full helms with wearPos3=11 classify as FULL_HELMET");
+});
+
+test("custom chathead creator saves, validates, aggregates and removes chatheads for both regular and custom NPCs", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const CustomFiles = require("../plugins/tools/cache-editor/CustomFiles.CacheEditor.cjs");
+  const { CombatType } = require("../dist/game/content/combat/CombatType");
+  const fullCore = { ...core, NpcDefinition, NpcDefinitionLoader, CombatType };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cache-editor-chathead-"));
+  fs.mkdirSync(path.join(root, "data", "definitions"), { recursive: true });
+  fs.mkdirSync(path.join(root, "data", "models"), { recursive: true });
+  try {
+    // 1. Regular NPC #3028 (Goblin) saves a body-cropped chathead into npc-combat-defs.json
+    const regSaved = CustomFiles.saveRegularNpcGameplay(fullCore, root, {
+      npc: {
+        id: 3028,
+        combatLevel: 5,
+        hitpoints: 10,
+        chathead: {
+          source: "body",
+          cropBottom: 68,
+          cropTop: 0,
+          cropBack: 15,
+          zoom: 115,
+          yaw: 12,
+          pitch: 5,
+          offsetX: 0,
+          offsetY: -4,
+          animationId: -1,
+        },
+      },
+    });
+    assert.equal(regSaved.saved.chathead.source, "body");
+    assert.equal(regSaved.saved.chathead.cropBottom, 68);
+    assert.equal(regSaved.edited.find((e) => e.id === 3028)?.hasChathead, true);
+
+    // 2. Rejects invalid cropBottom + cropTop > 95
+    assert.throws(() => CustomFiles.saveRegularNpcGameplay(fullCore, root, {
+      npc: {
+        id: 3028,
+        chathead: { source: "body", cropBottom: 70, cropTop: 30, cropBack: 0, zoom: 100, yaw: 0, pitch: 0, offsetX: 0, offsetY: 0, animationId: -1 },
+      },
+    }), /cannot exceed 95%/);
+
+    // 3. Custom NPC #50010 saves a custom-model chathead into custom-npcs.json
+    const customSaved = CustomFiles.saveNpc(fullCore, root, {
+      npc: {
+        id: 50010,
+        npcType: { name: "Abyssal monarch", modelIds: [1], chatheadModelIds: [] },
+        chathead: {
+          source: "custom",
+          modelIds: [1],
+          cropBottom: 50,
+          cropTop: 0,
+          cropBack: 40,
+          zoom: 120,
+          yaw: 18,
+          pitch: 6,
+          offsetX: 2,
+          offsetY: 0,
+          animationId: -1,
+        },
+      },
+    });
+    assert.equal(customSaved.saved.chathead.source, "custom");
+    assert.deepEqual(customSaved.saved.chathead.modelIds, [1]);
+
+    // 4. allNpcChatheads aggregates BOTH regular and custom NPC chatheads for client login/live sync
+    const all = CustomFiles.allNpcChatheads(root);
+    assert.deepEqual(all.map((row) => row.npcId), [3028, 50010]);
+    assert.equal(all[0].cropBottom, 68);
+    assert.equal(all[1].cropBack, 40);
+
+    // 5. Passing chathead: null removes the regular NPC's custom chathead cleanly
+    const regCleared = CustomFiles.saveRegularNpcGameplay(fullCore, root, {
+      npc: { id: 3028, chathead: null },
+    });
+    assert.equal(regCleared.saved.chathead, undefined);
+    assert.deepEqual(CustomFiles.allNpcChatheads(root).map((row) => row.npcId), [50010]);
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

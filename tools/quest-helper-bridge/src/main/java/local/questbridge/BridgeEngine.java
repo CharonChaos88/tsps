@@ -203,7 +203,12 @@ public final class BridgeEngine implements AutoCloseable {
                 "INCOMPLETE_LIFECYCLE",
                 "ConditionalStep.startUp",
                 "Conditional step has not completed startup");
-          result.add("activeStep", s.export(step));
+          JsonObject active = s.export(step);
+          // Enclosing ConditionalSteps highlight their own item requirements as well.
+          active.add(
+              "inventoryHighlights",
+              PresentationExport.inventoryHighlights(s.helper.getCurrentStep(), s.snapshot.client));
+          result.add("activeStep", active);
         }
         JsonArray panels = new JsonArray();
         for (var panel : s.helper.getPanels()) {
@@ -567,6 +572,8 @@ public final class BridgeEngine implements AutoCloseable {
           for (Object value : (Collection<?>) field(step, alternate))
             if ((Integer) value >= 0 && !ids.contains((Integer) value)) ids.add((Integer) value);
           if (!ids.isEmpty()) hasTarget = true;
+          // NpcStep only highlights NPCs closer than this to its point.
+          if (step instanceof NpcStep) target.addProperty("roam", (Integer) field(step, "maxRoamRange"));
         }
         if (step instanceof ItemStep)
           for (Requirement r : d.getRequirements())
@@ -579,10 +586,14 @@ public final class BridgeEngine implements AutoCloseable {
           hasTarget = true;
         }
         if (hasTarget) targets.add(target);
+        // DetailedQuestStep.renderArrow skips the world arrow of a step that hides it.
+        if ((Boolean) field(d, "hideWorldArrow")) o.addProperty("hideWorldArrow", true);
         for (Object marked : (Collection<?>) field(d, "markedTiles")) {
           var point = ((com.questhelper.tools.QuestTile) marked).getWorldPoint();
           JsonObject t = new JsonObject();
           t.addProperty("kind", "tile");
+          // Marked tiles are highlighted but get no arrow: only the defined point does.
+          t.addProperty("marked", true);
           t.addProperty("x", point.getX());
           t.addProperty("y", point.getY());
           t.addProperty("plane", point.getPlane());
@@ -598,6 +609,8 @@ public final class BridgeEngine implements AutoCloseable {
             PresentationExport.requirements(
                 PresentationExport.castList(field(d, "teleport")), snapshot.client, services.config));
         o.add("inventoryHighlights", PresentationExport.inventoryHighlights(d, snapshot.client));
+        // DetailedQuestStep.makeWidgetOverlayHint skips its teleports too.
+        if (d.hideRequirements) o.addProperty("hideRequirements", true);
       }
       for (var c : step.getChoices().getChoices()) {
         JsonObject x = new JsonObject();

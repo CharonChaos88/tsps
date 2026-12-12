@@ -9,6 +9,7 @@ import type { LocOutline, NpcOutline, WidgetOverlay, WidgetOverlayDrawContext } 
 import { tagSpriteRgba } from "../inventorytags/inventoryTags";
 import { convexHull } from "../npcindicators/npcMatching";
 import type { SceneGeometry, SceneLoc } from "../../scene/SceneGeometry";
+import { npcMatchesTarget, objectMatchesTarget } from "./QuestHelperHighlights";
 import type { ChoiceRule, HelperNpc, HelperStep, HelperTarget, OverlayLine, ReadonlyClientSnapshot, WorldTile } from "./QuestHelperProtocol";
 
 type Rgba = [number, number, number, number];
@@ -52,13 +53,13 @@ const matches = (target: HelperTarget, id: number) => target.id === id || !!targ
 /** NPCs of the snapshot an npc target names (NpcStep.npcs). */
 export function targetNpcs(step: HelperStep, snapshot: ReadonlyClientSnapshot): HelperNpc[] {
     const targets = step.targets.filter((t) => t.kind === "npc");
-    return snapshot.npcs.filter((npc) => npc.plane === snapshot.plane && targets.some((t) => matches(t, npc.transformedId ?? npc.id)));
+    return snapshot.npcs.filter((npc) => npc.plane === snapshot.plane && targets.some((t) => npcMatchesTarget(t, npc, snapshot)));
 }
 
 /** Snapshot objects an object target names (ObjectStep.objects). */
 export function targetObjects(step: HelperStep, snapshot: ReadonlyClientSnapshot): HelperObject[] {
     const targets = step.targets.filter((t) => t.kind === "object");
-    return snapshot.objects.filter((object) => object.plane === snapshot.plane && targets.some((t) => matches(t, object.id) && (t.x === undefined || t.x === object.x) && (t.y === undefined || t.y === object.y)));
+    return snapshot.objects.filter((object) => object.plane === snapshot.plane && targets.some((t) => objectMatchesTarget(t, object)));
 }
 
 /** The live scene locs of those objects: a loc that has just gone (an opened door) is gone at once. */
@@ -251,7 +252,7 @@ export class QuestHelperSceneOverlay implements WidgetOverlay {
 }
 
 /** The hull of a model's bounding box, as RuneLite builds most clickboxes. */
-function clickbox(geom: SceneGeometry, points: ReadonlyArray<readonly [number, number, number]>): Point[] | undefined {
+export function clickbox(geom: SceneGeometry, points: ReadonlyArray<readonly [number, number, number]>): Point[] | undefined {
     let x0 = Infinity, x1 = -Infinity, h0 = Infinity, h1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (const [x, h, y] of points) {
         x0 = Math.min(x0, x); x1 = Math.max(x1, x);
@@ -294,11 +295,13 @@ export function itemSlots(manager: WidgetManager | undefined, group: number): It
 /** Item ids DetailedQuestStep.makeWidgetOverlayHint highlights in the inventory and in the bank. */
 export function highlightedItems(step: HelperStep, snapshot: ReadonlyClientSnapshot | undefined): { inventory: Set<number>; bank: Set<number> } {
     const inventory = new Set(step.inventoryHighlights ?? []);
-    // renderInventory(teleports, distanceLimit): teleports show only 100+ tiles from the step.
-    const point = step.targets.find((t) => t.x !== undefined && t.y !== undefined);
+    // renderInventory(teleports, distanceLimit): teleports show only 100+ tiles from the step's
+    // defined point (the bridge exports it first; marked tiles are not it), and not at all when
+    // the step hides its requirements.
+    const point = step.targets.find((t) => !t.marked && t.x !== undefined && t.y !== undefined);
     const player = snapshot?.localPlayer;
     const far = !point || !player || point.plane !== player.plane || Math.max(Math.abs(point.x! - player.x), Math.abs(point.y! - player.y)) > 100;
-    if (point && far) for (const r of step.teleports ?? []) for (const id of r.ids ?? []) inventory.add(id);
+    if (point && far && !step.hideRequirements) for (const r of step.teleports ?? []) for (const id of r.ids ?? []) inventory.add(id);
     const bank = new Set<number>();
     for (const r of step.requirements) for (const id of r.ids ?? []) if (id > 0) bank.add(id);
     return { inventory, bank };

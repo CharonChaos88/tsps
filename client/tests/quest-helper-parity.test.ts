@@ -26,7 +26,7 @@ const step: any = { id: "s", text: ["Talk to the cook."], targets: [{ kind: "npc
 const section = (index: number, active: boolean, extra: any = {}): any => ({ index, title: `Section ${index}`, hidden: false, active, lockable: false, requirements: [], recommended: [], steps: [{ text: [`Step ${index}`], active, faded: false }], ...extra });
 const result: any = { protocol: 1, session: "s", sequence: 1, questKey: "cooks_assistant", sourceCommit: "abc", status: "active", activeStep: step, panels: [], diagnostics: [],
     overview: { name: "Cook's Assistant", difficulty: "NOVICE", wikiUrl: "https://oldschool.runescape.wiki/w/Cook%27s_Assistant", itemRequirements: [{ name: "Egg", met: false, state: "fail" }], combatRequirements: [], notes: ["Note one"], rewards: [{ type: "QUEST_POINT", text: "1 Quest Point" }, { type: "EXPERIENCE", text: "300 Cooking Experience" }] },
-    sections: [section(0, true), section(1, false, { lockable: true, locked: false, unlockable: true, children: [section(2, false)] }), section(3, false, { hidden: true })],
+    sections: [section(0, true, { requirements: [{ name: "Egg", met: false, state: "partial" }] }), section(1, false, { lockable: true, locked: false, unlockable: true, children: [section(2, false)] }), section(3, false, { hidden: true })],
     overlayPanel: [{ kind: "line", left: "Cook's Assistant", leftColor: "#ffffff" }] };
 
 // Protocol: the new sidebar parts are optional and validated.
@@ -106,6 +106,11 @@ assert.equal(applyChoiceRules(manager, [{ groupId: 219, childId: 1, number: fals
 const near = highlightedItems(step, { localPlayer: { x: 3210, y: 3215, plane: 0 } } as any);
 assert.deepEqual([...near.inventory], [1944]); assert.deepEqual([...near.bank], [1944]);
 assert.deepEqual([...highlightedItems(step, { localPlayer: { x: 3000, y: 3500, plane: 0 } } as any).inventory], [1944, 8008]);
+const farAway = { localPlayer: { x: 3000, y: 3500, plane: 0 } } as any;
+assert.deepEqual([...highlightedItems({ ...step, hideRequirements: true }, farAway).inventory], [1944], "a step that hides its requirements skips its teleports");
+// The distance is to the step's defined point; a marked tile is not one, so with no defined point no teleport shows.
+const markedOnly = { ...step, targets: [{ kind: "tile" as const, x: 3210, y: 3215, plane: 0, marked: true }] };
+assert.deepEqual([...highlightedItems(markedOnly, farAway).inventory], [1944], "no defined point: no teleports");
 
 assert.deepEqual(wrapText("<col=ff0000>Speak to</col> the Cook in Lumbridge", 60, s => s.length * 6), ["Speak to", "the Cook", "in", "Lumbridge"]);
 
@@ -121,7 +126,15 @@ const panelState: any = { selected: "cooks_assistant", status: "Guided route act
 const locks: any[] = [];
 const panelPlugin: any = { getState: () => panelState, subscribe: () => () => {}, selectQuest() {}, retry() {}, getConfig: () => ({ ...defaultSettings(), hideQuestRewards: false }), lockSection: (...a: any[]) => locks.push(a) };
 let html = renderToStaticMarkup(createElement(QuestHelperPanel, { plugin: panelPlugin }));
-assert.match(html, /Quest overview/); assert.match(html, /Section 0/); assert.match(html, /Section 1/); assert.ok(!html.includes("Section 3"), "hidden sections are not shown");
+// QuestOverviewPanel's intro panel: always open, RuneLite's headers, colour-only requirements.
+assert.ok(!html.includes("Quest overview"), "the items are not hidden in a closed overview");
+assert.match(html, /<h4 class="rl-qh-group-header">Item requirements:<\/h4><div class="rl-qh-group-list"><ul class="rl-qh-reqs"><li style="color:#[0-9a-f]{6}"[^>]*><span class="rl-qh-sr">Not met: <\/span>Egg<\/li>/, "item requirements show open, coloured, with no glyph");
+assert.ok(!/[✓○]/.test(html), "no met/not-met glyph");
+assert.match(html, /Enemies to defeat:<\/h4><div class="rl-qh-group-list"><p class="rl-qh-none rl-qh-text">None</, "no enemies says None");
+assert.ok(!html.includes("General requirements:") && !html.includes("Recommended items:"), "an empty requirement group is hidden");
+assert.match(html, /Notes:.*Note one/); assert.match(html, /Rewards:<\/h4><div class="rl-qh-group-list"><p class="rl-qh-text">1 Quest Point\n\n300 Cooking Experience</, "a blank line between reward types");
+assert.match(html, /External Resources:.*Open RuneScape Wiki/);
+assert.match(html, /Section 0/); assert.match(html, /Section 1/); assert.ok(!html.includes("Section 3"), "hidden sections are not shown");
 assert.match(html, /rl-qh-active/, "the current section is highlighted"); assert.match(html, /aria-current="step"/);
 assert.match(html, /Mark section as complete/, "lockable sections get the lock box");
 assert.match(html, /color:#ffffff[^>]*>.*Egg/, "a partially passed requirement uses the partial colour");

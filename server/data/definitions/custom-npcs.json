@@ -1,0 +1,83 @@
+[
+  {
+    "id": 50000,
+    "npcType": {
+      "name": "Skyhill88",
+      "desc": "Once a beggar, now a legend.",
+      "modelIds": [],
+      "chatheadModelIds": [],
+      "size": 1,
+      "widthScale": 128,
+      "heightScale": 128,
+      "ambient": 0,
+      "contrast": 0,
+      "actions": [
+        "Talk",
+        "Trade",
+        "Examine",
+        null,
+        null
+      ],
+      "idleSeqId": 808,
+      "walkSeqId": 819,
+      "runSeqId": 824,
+      "turnLeftSeqId": 821,
+      "turnRightSeqId": 822,
+      "combatLevel": 0,
+      "hitpoints": 1,
+      "attackSpeed": 4,
+      "attackLevel": 0,
+      "strengthLevel": 0,
+      "defenceLevel": 0,
+      "rangedLevel": 0,
+      "magicLevel": 0,
+      "isVisible": true,
+      "isClickable": true,
+      "isInteractable": true,
+      "isClipped": true,
+      "drawMapDot": true,
+      "isFollower": false,
+      "recolorFrom": [],
+      "recolorTo": [],
+      "retextureFrom": [],
+      "retextureTo": []
+    },
+    "npcDef": {
+      "maxHit": 0,
+      "attackType": "MELEE",
+      "attackSpeed": 4,
+      "aggressive": false,
+      "poisonous": false,
+      "venomous": false,
+      "immunePoison": false,
+      "immuneVenom": false,
+      "respawn": 25,
+      "walkRadius": 3,
+      "huntRange": 3,
+      "attackAnim": 422,
+      "blockAnim": 424,
+      "deathAnim": 836
+    },
+    "playerAppearance": {
+      "gender": "male",
+      "pronouns": 0,
+      "kits": [
+        5,
+        13,
+        18,
+        28,
+        34,
+        -1,
+        42
+      ],
+      "colors": [
+        8,
+        3,
+        4,
+        5,
+        1
+      ],
+      "equipment": {}
+    }
+  }
+]

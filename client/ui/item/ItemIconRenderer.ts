@@ -1,5 +1,7 @@
 import { COSINE, SINE } from "../../rs/MathConstants";
 import { CustomItemRegistry } from "../../custom/items/CustomItemRegistry";
+import { CustomItemTextureRegistry } from "../../custom/items/CustomItemTextureRegistry";
+import { isGearTextureId } from "../../custom/items/GearVisualRegistry";
 import { CustomModelRegistry } from "../../custom/items/CustomModelRegistry";
 import { getDefinitionArchiveKey } from "../../custom/archives/ArchivedDefinitionStore";
 import type { CacheSystem } from "../../rs/cache/CacheSystem";
@@ -280,7 +282,7 @@ export class ItemIconRenderer {
         const standardSize = sw === ItemIconRenderer.OSRS_SPRITE_W && sh === ItemIconRenderer.OSRS_SPRITE_H;
         // Widgets and the plugin createSprite API share this boundary. The
         // private model loader also holds same-id models across content swaps.
-        const contentKey = `${CustomItemRegistry.revision}:${CustomModelRegistry.revision}:${getDefinitionArchiveKey()}:${getPaletteRevision()}`;
+        const contentKey = `${CustomItemRegistry.revision}:${CustomModelRegistry.revision}:${CustomItemTextureRegistry.revision}:${getDefinitionArchiveKey()}:${getPaletteRevision()}`;
         if (contentKey !== this.contentKey) {
             this.itemSpriteCache.clear();
             this.objModel.clearCache();
@@ -392,18 +394,20 @@ export class ItemIconRenderer {
     }
 
     private getTexture(id: number) {
-        const cached = this.texCache.get(id);
-        if (cached) return cached;
+        if (!isGearTextureId(id)) {
+            const cached = this.texCache.get(id);
+            if (cached) return cached;
+        }
         const size = 128;
         try {
             // Native textures carry the same gamma as the palette.
             const pixels = this.textureLoader.getPixelsArgb(id, size, true, getPaletteBrightness());
             const res = { size, pixels } as const;
-            this.texCache.set(id, res);
+            if (!isGearTextureId(id)) this.texCache.set(id, res);
             return res;
         } catch {
             const res = { size: 0, pixels: new Int32Array(0) } as const;
-            this.texCache.set(id, res);
+            if (!isGearTextureId(id)) this.texCache.set(id, res);
             return res;
         }
     }

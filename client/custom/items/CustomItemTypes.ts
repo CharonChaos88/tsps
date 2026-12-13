@@ -3,6 +3,7 @@ export type WeaponInterface = string;
 export type ItemBonuses = number[];
 export type ItemRequirements = number[];
 import { ObjStackability } from "../../rs/config/objtype/ObjStackability";
+import type { ItemTextureEffect } from "./ItemTextureEffects";
 
 /**
  * Cache-level properties (ObjType) for custom items.
@@ -145,12 +146,14 @@ export interface CustomItemDefinition {
      * attack; without it a plugin registers the weapon's own (plugins/combat/specials). `energy` is
      * the cost in percent; without it, `from`'s own cost.
      */
-    specialAttack?: { from?: number; energy?: number };
+    specialAttack?: { from?: number; energy?: number; custom?: Record<string, unknown> };
 
     /** Borrow these animation poses without replacing this item's worn model. Empty-hand cues still apply. */
     retainWornModelForAnimations?: number[];
     /** Compiled surface, particle and independent model layers, indexed by custom model. */
     visuals?: {version:1;models:any[]};
+    /** Per-color-slot and per-texture-slot animated/custom texture effects. */
+    textureEffects?: ItemTextureEffect[];
 }
 
 /**

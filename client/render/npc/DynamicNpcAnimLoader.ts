@@ -7,6 +7,10 @@ import { interpolationKey, type ActorInterpolation } from "../../rs/model/seq/Fr
  * current posed model when needed rather than baking whole sequences into a
  * persistent GPU buffer.
  */
+import { CustomItemTextureRegistry } from "../../custom/items/CustomItemTextureRegistry";
+import { CustomNpcAppearanceRegistry } from "../../custom/npcs/CustomNpcAppearanceRegistry";
+import type { IdkTypeLoader } from "../../rs/config/idktype/IdkTypeLoader";
+import type { ObjTypeLoader } from "../../rs/config/objtype/ObjTypeLoader";
 import { NpcModelLoader } from "../../rs/config/npctype/NpcModelLoader";
 import { NpcType } from "../../rs/config/npctype/NpcType";
 import { NpcTypeLoader } from "../../rs/config/npctype/NpcTypeLoader";
@@ -100,6 +104,8 @@ export class DynamicNpcAnimLoader {
         private varManager: VarManager | undefined,
         existingModelLoader?: NpcModelLoader,
         private readonly readHdGeometryOptions?: () => Partial<Pick<HdOptions, "removeVertexSnapping" | "preserveVanillaNormals">> | undefined,
+        private idkTypeLoader?: IdkTypeLoader,
+        private objTypeLoader?: ObjTypeLoader,
     ) {
         this.npcModelLoader = existingModelLoader;
         this.initLoader();
@@ -123,6 +129,9 @@ export class DynamicNpcAnimLoader {
                 this.seqFrameLoader,
                 this.skeletalSeqLoader,
                 this.varManager,
+                0,
+                this.idkTypeLoader,
+                this.objTypeLoader,
             );
         }
     }
@@ -141,7 +150,7 @@ export class DynamicNpcAnimLoader {
     getContextKey(): string {
         // Read for every actor every frame: the strings are rebuilt only when an input changes.
         const textures = this.textureIdIndexMap?.size ?? 0;
-        const customModels = `${CustomModelRegistry.revision}:${SampledAnimationRegistry.revision}`;
+        const customModels = `${CustomModelRegistry.revision}:${SampledAnimationRegistry.revision}:${CustomNpcAppearanceRegistry.revision}:${CustomItemTextureRegistry.revision}`;
         const models = (this.modelLoader ?? this.npcModelLoader?.modelLoader)?.revision ?? 0;
         const inputs = this.contextInputs;
         const options = this.readHdGeometryOptions?.();

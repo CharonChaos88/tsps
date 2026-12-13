@@ -4,7 +4,14 @@ import { fetchContent } from "../../network/serverConnection/contentApi";
 import { loadFromPayload } from "../../common/gamemode/GamemodeContentStore";
 import type { OsrsClient } from "../../game/OsrsClient";
 import { CustomItemRegistry } from "../items/CustomItemRegistry";
-import { npcDropsPath, searchPath, shopLookupPath } from "./CacheEditorModel";
+import { CustomModelRegistry } from "../items/CustomModelRegistry";
+import {
+    assetBytesPath, base64ToInt8Array, libraryModelPath, npcDropsPath, searchPath, shopLookupPath,
+} from "./CacheEditorModel";
+import {
+    type ExtraModelBytes, type PreviewRenderer, type PreviewSpec,
+    createPreviewRenderer, sequenceFrameCount,
+} from "./CacheEditorPreview";
 import { ItemIcon } from "./ItemIcon";
 import { formatCompactPrice, formatOsrsStack } from "./ShopEditorModel";
 import {
@@ -26,9 +33,31 @@ type DropsIndexDoc = {
     totalRegularTables: number;
 };
 
+type NpcPreviewMeta = {
+    modelIds: number[];
+    recolorFrom?: number[];
+    recolorTo?: number[];
+    retextureFrom?: number[];
+    retextureTo?: number[];
+    ambient?: number;
+    contrast?: number;
+    widthScale?: number;
+    heightScale?: number;
+    models?: Record<string, string>;
+    animations?: {
+        idle?: number;
+        walk?: number;
+        run?: number;
+        attack?: number;
+        block?: number;
+        death?: number;
+    };
+};
+
 type LoadedNpcDrops = {
     revision: string;
     npc: { id: number; name: string; combatLevel: number; hitpoints: number; custom: boolean; exists: boolean; boss: boolean };
+    preview?: NpcPreviewMeta;
     tableId: string;
     availableTables: Array<{ tableId: string; label: string }>;
     table: DropTableJson | null;
@@ -37,6 +66,336 @@ type LoadedNpcDrops = {
     sharedByNpcs: Array<{ id: number; name: string }>;
     items: Record<number, DropItemMeta>;
 };
+
+type NpcShowcaseAnimRole = "idle" | "walk" | "run" | "attack" | "block" | "death" | "none";
+
+const SHOWCASE_ANIM_ROLES: ReadonlyArray<{ key: NpcShowcaseAnimRole; label: string }> = [
+    { key: "idle", label: "Idle" },
+    { key: "walk", label: "Walk" },
+    { key: "run", label: "Run" },
+    { key: "attack", label: "Attack" },
+    { key: "block", label: "Block" },
+    { key: "death", label: "Death" },
+    { key: "none", label: "Still" },
+];
+
+/** Interactive 3D NPC model & animation showcase pinned inside the Drop Editor. */
+function DropNpcShowcase({
+    npc,
+    preview,
+    extraModels,
+    client,
+    clientReady,
+}: {
+    npc: LoadedNpcDrops["npc"];
+    preview?: NpcPreviewMeta;
+    extraModels: ExtraModelBytes;
+    client?: OsrsClient;
+    clientReady: boolean;
+}) {
+    const [collapsed, setCollapsed] = useState(false);
+    const [animRole, setAnimRole] = useState<NpcShowcaseAnimRole>("idle");
+    const [playing, setPlaying] = useState(true);
+    const [frame, setFrame] = useState(0);
+    const [view, setView] = useState({ yaw: 0, pitch: 0, zoom: 1 });
+    const [error, setError] = useState<string | null>(null);
+    const [retryTick, setRetryTick] = useState(0);
+
+    const stageRef = useRef<HTMLDivElement | null>(null);
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const rendererRef = useRef<PreviewRenderer | null>(null);
+    const dragRef = useRef<{
+        pointerId: number;
+        button: number;
+        x: number;
+        y: number;
+        yaw: number;
+        pitch: number;
+        zoom: number;
+        moved: boolean;
+    } | null>(null);
+
+    const suppressNextWindowContextMenu = useCallback(() => {
+        const block = (event: MouseEvent) => { event.preventDefault(); };
+        window.addEventListener("contextmenu", block, { capture: true, once: true });
+        window.setTimeout(() => window.removeEventListener("contextmenu", block, true), 400);
+    }, []);
+
+    // Resolve animation IDs from server preview metadata, falling back to cache NpcType when available.
+    const resolvedAnims = useMemo(() => {
+        let cachedNpc: any = null;
+        if (client && clientReady) {
+            try { cachedNpc = client.npcTypeLoader?.load?.(npc.id) ?? null; } catch { /* ignore */ }
+        }
+        const pick = (a: unknown, b: unknown) => {
+            const na = Number(a);
+            if (Number.isInteger(na) && na >= 0) return na;
+            const nb = Number(b);
+            if (Number.isInteger(nb) && nb >= 0) return nb;
+            return -1;
+        };
+        return {
+            idle: pick(preview?.animations?.idle, cachedNpc?.idleSeqId),
+            walk: pick(preview?.animations?.walk, cachedNpc?.walkSeqId),
+            run: pick(preview?.animations?.run, cachedNpc?.runSeqId),
+            attack: pick(preview?.animations?.attack, -1),
+            block: pick(preview?.animations?.block, -1),
+            death: pick(preview?.animations?.death, -1),
+        };
+    }, [client, clientReady, npc.id, preview]);
+
+    const availableRoles = useMemo(() => {
+        const list: Array<{ key: NpcShowcaseAnimRole; label: string; seqId?: number }> = [];
+        for (const role of SHOWCASE_ANIM_ROLES) {
+            if (role.key === "none") {
+                list.push({ key: "none", label: role.label });
+                continue;
+            }
+            const seqId = resolvedAnims[role.key];
+            if (seqId >= 0) list.push({ key: role.key, label: role.label, seqId });
+        }
+        return list;
+    }, [resolvedAnims]);
+
+    // Reset camera & pick the best default animation whenever the selected NPC changes.
+    useEffect(() => {
+        setView({ yaw: 0, pitch: 0, zoom: 1 });
+        setFrame(0);
+        setPlaying(true);
+        const preferred = availableRoles.find((r) => r.key === "idle")
+            ?? availableRoles.find((r) => r.key !== "none")
+            ?? { key: "none" as NpcShowcaseAnimRole };
+        setAnimRole(preferred.key);
+    }, [npc.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const activeSeqId = useMemo<number | undefined>(() => {
+        if (animRole === "none") return undefined;
+        const seqId = resolvedAnims[animRole];
+        return seqId >= 0 ? seqId : undefined;
+    }, [animRole, resolvedAnims]);
+
+    const frameCount = useMemo(
+        () => sequenceFrameCount(client, activeSeqId),
+        [activeSeqId, client],
+    );
+
+    useEffect(() => {
+        if (collapsed || !playing || frameCount <= 1) return;
+        const timer = window.setInterval(() => setFrame((prev) => (prev + 1) % frameCount), 120);
+        return () => window.clearInterval(timer);
+    }, [collapsed, frameCount, playing]);
+
+    // Non-passive wheel listener so zooming the NPC never scrolls the companion panel.
+    useEffect(() => {
+        if (collapsed) return;
+        const stage = stageRef.current;
+        if (!stage) return;
+        const handleWheel = (event: WheelEvent) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const factor = event.deltaY > 0 ? 0.9 : 1.1;
+            setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * factor)) }));
+        };
+        stage.addEventListener("wheel", handleWheel, { passive: false });
+        return () => stage.removeEventListener("wheel", handleWheel);
+    }, [collapsed]);
+
+    const spec = useMemo<PreviewSpec | null>(() => {
+        const directIds = Array.isArray(preview?.modelIds) ? preview!.modelIds : [];
+        if (directIds.length > 0) {
+            return {
+                modelIds: directIds,
+                direct: true,
+                ...(activeSeqId !== undefined ? { sequenceId: activeSeqId, sequenceFrame: frame } : {}),
+                ambient: preview?.ambient,
+                contrast: preview?.contrast,
+                widthScale: preview?.widthScale,
+                heightScale: preview?.heightScale,
+                recolorFrom: preview?.recolorFrom,
+                recolorTo: preview?.recolorTo,
+                retextureFrom: preview?.retextureFrom,
+                retextureTo: preview?.retextureTo,
+            };
+        }
+        // Fallback for regular NPCs when server preview metadata isn't attached (uses cache NpcModelLoader).
+        return {
+            modelIds: [],
+            ...(activeSeqId !== undefined ? { sequenceId: activeSeqId, sequenceFrame: frame } : {}),
+        };
+    }, [activeSeqId, frame, preview]);
+
+    useEffect(() => {
+        if (collapsed) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        if (!spec) {
+            canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+            setError("No model available for this NPC.");
+            return;
+        }
+        if (!client) { setError("No client attached for 3D preview"); return; }
+        if (!clientReady) { setError("Waiting for cache to load…"); return; }
+        rendererRef.current ??= createPreviewRenderer(client);
+        const result = rendererRef.current.draw(canvas, {
+            kind: "npc",
+            id: npc.id,
+            spec,
+            extraModels,
+            yaw: view.yaw,
+            pitch: view.pitch,
+            zoom: view.zoom,
+        }, 216);
+        setError(result);
+        if (result && result.startsWith("Loading ")) {
+            const timer = window.setTimeout(() => setRetryTick((tick) => tick + 1), 250);
+            return () => window.clearTimeout(timer);
+        }
+    }, [client, clientReady, collapsed, extraModels, npc.id, retryTick, spec, view]);
+
+    return (
+        <section className="drop-npc-showcase" aria-label="NPC 3D showcase">
+            <div className="drop-npc-showcase-header">
+                <div className="drop-npc-showcase-title">
+                    <strong>{npc.name}</strong>
+                    <span className="cache-editor-mono">
+                        #{npc.id}{npc.combatLevel > 0 ? ` · Lv ${npc.combatLevel}` : ""}{npc.hitpoints > 0 ? ` · ${npc.hitpoints} HP` : ""}
+                    </span>
+                </div>
+                <div className="drop-npc-showcase-actions">
+                    {!collapsed ? (
+                        <button
+                            type="button"
+                            className="cache-editor-secondary-button maker-mini-btn"
+                            onClick={() => setView({ yaw: 0, pitch: 0, zoom: 1 })}
+                        >
+                            Reset
+                        </button>
+                    ) : null}
+                    <button
+                        type="button"
+                        className="cache-editor-secondary-button maker-mini-btn"
+                        aria-expanded={!collapsed}
+                        onClick={() => setCollapsed((c) => !c)}
+                    >
+                        {collapsed ? "Show 3D" : "Hide"}
+                    </button>
+                </div>
+            </div>
+
+            {!collapsed ? (
+                <>
+                    <div
+                        ref={stageRef}
+                        className="drop-npc-showcase-stage"
+                        style={{ overscrollBehavior: "contain" }}
+                        onContextMenu={(event) => event.preventDefault()}
+                    >
+                        <canvas
+                            ref={canvasRef}
+                            className="cache-editor-preview-canvas"
+                            aria-label={`${npc.name} 3D model`}
+                            width={216}
+                            height={216}
+                            style={{
+                                width: 216,
+                                height: 216,
+                                background: "radial-gradient(circle at 50% 42%, #232734 0%, #141720 68%, #0d0f15 100%)",
+                                border: "1px solid #262a33",
+                                cursor: "grab",
+                                touchAction: "none",
+                                overscrollBehavior: "contain",
+                            }}
+                            onContextMenu={(event) => event.preventDefault()}
+                            onPointerDown={(event) => {
+                                if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
+                                event.preventDefault();
+                                dragRef.current = {
+                                    pointerId: event.pointerId,
+                                    button: event.button,
+                                    x: event.clientX,
+                                    y: event.clientY,
+                                    yaw: view.yaw,
+                                    pitch: view.pitch,
+                                    zoom: view.zoom,
+                                    moved: false,
+                                };
+                                event.currentTarget.setPointerCapture?.(event.pointerId);
+                            }}
+                            onPointerMove={(event) => {
+                                const drag = dragRef.current;
+                                if (!drag || drag.pointerId !== event.pointerId) return;
+                                const dx = event.clientX - drag.x;
+                                const dy = event.clientY - drag.y;
+                                if (!drag.moved && Math.hypot(dx, dy) >= 4) drag.moved = true;
+                                if (drag.button === 2) {
+                                    const nextZoom = Math.max(0.25, Math.min(6, drag.zoom * Math.exp(-dy * 0.012)));
+                                    setView((current) => ({ ...current, zoom: nextZoom }));
+                                    return;
+                                }
+                                setView((current) => ({
+                                    ...current,
+                                    yaw: drag.yaw + dx * 0.6,
+                                    pitch: Math.max(-80, Math.min(80, drag.pitch + dy * 0.6)),
+                                }));
+                            }}
+                            onPointerUp={(event) => {
+                                const drag = dragRef.current;
+                                if (!drag || drag.pointerId !== event.pointerId) return;
+                                if (drag.button === 2) {
+                                    suppressNextWindowContextMenu();
+                                    if (!drag.moved) {
+                                        setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * 1.2)) }));
+                                    }
+                                }
+                                dragRef.current = null;
+                                event.currentTarget.releasePointerCapture?.(event.pointerId);
+                            }}
+                            onPointerCancel={() => { dragRef.current = null; }}
+                            onDoubleClick={() => setView({ yaw: 0, pitch: 0, zoom: 1 })}
+                        />
+                        {error ? <p className="cache-editor-preview-warning drop-npc-showcase-warning">{error}</p> : null}
+                    </div>
+
+                    <div className="drop-npc-showcase-anims">
+                        <div className="drop-npc-showcase-anim-head">
+                            <span className="cache-editor-help">
+                                {activeSeqId !== undefined
+                                    ? `Seq ${activeSeqId}${frameCount > 1 ? ` · ${(frame % frameCount) + 1}/${frameCount}` : ""}`
+                                    : "Still pose"}
+                            </span>
+                            {frameCount > 1 ? (
+                                <button
+                                    type="button"
+                                    className="cache-editor-secondary-button maker-mini-btn"
+                                    onClick={() => setPlaying((p) => !p)}
+                                >
+                                    {playing ? "Pause" : "Play"}
+                                </button>
+                            ) : null}
+                        </div>
+                        <div className="maker-anim-quick-row" role="group" aria-label="NPC showcase animations">
+                            {availableRoles.map((role) => (
+                                <button
+                                    type="button"
+                                    key={role.key}
+                                    className={`maker-anim-pill ${animRole === role.key ? "is-selected" : ""}`}
+                                    title={role.seqId !== undefined ? `${role.label} (seq ${role.seqId})` : role.label}
+                                    onClick={() => {
+                                        setAnimRole(role.key);
+                                        setFrame(0);
+                                        if (role.key !== "none") setPlaying(true);
+                                    }}
+                                >
+                                    {role.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                </>
+            ) : null}
+        </section>
+    );
+}
 
 type SearchHit = { kind: string; id: number; name: string | null; custom?: boolean };
 type CustomItemSimple = { id: number; name: string; value: number };
@@ -85,11 +444,12 @@ export function DropEditor({
     const [bucketFilter, setBucketFilter] = useState<"all" | DropBucket>("all");
     const [rowSearch, setRowSearch] = useState("");
 
-    // Item metadata cache + custom-items catalog
+    // Item metadata cache + custom-items catalog + unloaded custom NPC model bytes
     const [itemMeta, setItemMeta] = useState<Record<number, DropItemMeta>>({});
     const requestedItemsRef = useRef<Set<number>>(new Set());
     const [customItems, setCustomItems] = useState<CustomItemSimple[]>([]);
     const [customIconRevision, setCustomIconRevision] = useState(0);
+    const [extraNpcModels, setExtraNpcModels] = useState<Map<number, Int8Array>>(() => new Map());
 
     // Companion panel state
     const [companionTab, setCompanionTab] = useState<DropCompanionTab>("add");
@@ -253,6 +613,38 @@ export function DropEditor({
         })();
         return () => { cancelled = true; };
     }, [authoring, callAuthoring, client, clientReady, contentBase]);
+
+    // Preload any custom NPC `.dat` models not yet in the cache so the 3D showcase draws custom NPCs immediately.
+    useEffect(() => {
+        if (!authoring || !loaded?.preview) return;
+        const preview = loaded.preview;
+        const missingIds = (preview.modelIds ?? []).filter(
+            (id) => id >= 1000000 && !CustomModelRegistry.get(id) && !extraNpcModels.has(id),
+        );
+        if (!missingIds.length) return;
+        let cancelled = false;
+        void (async () => {
+            for (const modelId of missingIds) {
+                if (cancelled) return;
+                const relPath = preview.models?.[String(modelId)];
+                try {
+                    const body = relPath
+                        ? await callAuthoring(libraryModelPath(relPath))
+                        : await callAuthoring(assetBytesPath("model", modelId));
+                    if (cancelled || !body?.data) continue;
+                    const bytes = base64ToInt8Array(body.data);
+                    setExtraNpcModels((prev) => {
+                        if (prev.has(modelId)) return prev;
+                        const next = new Map(prev);
+                        next.set(modelId, bytes);
+                        return next;
+                    });
+                    try { CustomModelRegistry.register({ id: modelId, data: body.data }); } catch { /* ignore */ }
+                } catch { /* reported in 3D preview */ }
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [authoring, callAuthoring, extraNpcModels, loaded?.preview]);
 
     // Auto-search Regular NPCs in sidebar
     useEffect(() => {
@@ -1107,8 +1499,18 @@ export function DropEditor({
                         </div>
                     </div>
 
-                    {/* Right Companion Panel: Add Drops | Simulate Kills | Copy Table */}
+                    {/* Right Companion Panel: 3D NPC Showcase + Add Drops | Simulate Kills | Copy Table */}
                     <aside className="osrs-shop-companion" aria-label="Drop tools and loot simulator">
+                        {loaded?.npc ? (
+                            <DropNpcShowcase
+                                npc={loaded.npc}
+                                preview={loaded.preview}
+                                extraModels={extraNpcModels}
+                                client={client}
+                                clientReady={clientReady}
+                            />
+                        ) : null}
+
                         <div className="drop-companion-tabs" role="tablist" aria-label="Drop editor tools">
                             <button
                                 type="button"

@@ -9,6 +9,22 @@
       "file": "model/5ce79de0fa724100a751d66338bfc176.dat",
       "hash": "5ce79de0fa724100a751d66338bfc176",
       "size": 3308
+    },
+    {
+      "kind": "model",
+      "id": 1000001,
+      "name": "drop/drop.dat",
+      "file": "model/c5b91a3f562130f3eee075763cf21f87.dat",
+      "hash": "c5b91a3f562130f3eee075763cf21f87",
+      "size": 7332
+    },
+    {
+      "kind": "model",
+      "id": 1000005,
+      "name": "drop/equip.dat",
+      "file": "model/27f507e48d7e50861c5ac134ddafb01e.dat",
+      "hash": "27f507e48d7e50861c5ac134ddafb01e",
+      "size": 7206
     }
   ]
 }

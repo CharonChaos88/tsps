@@ -249,6 +249,9 @@ async function initWorker(cache: LoadedCache, npcInstances: NpcInstance[]): Prom
         seqFrameLoader,
         skeletalSeqLoader,
         varManager,
+        0,
+        idkTypeLoader,
+        objTypeLoader,
     );
     const playerModelLoader = new PlayerModelLoader(
         idkTypeLoader,
@@ -390,6 +393,10 @@ const worker = {
             if (state && payload.datasets.some(dataset => dataset.key === "customAnimations")) {
                 state.seqTypeLoader.clearCache();
                 state.seqFrameLoader.clearCache();
+                state.npcPoses?.invalidate();
+            }
+            if (state && payload.datasets.some(dataset => dataset.key === "customNpcAppearances" || dataset.key === "customItemTextures")) {
+                state.npcModelLoader.clearCache();
                 state.npcPoses?.invalidate();
             }
             if (state && SampledAnimationRegistry.revision !== sampledRevision) {

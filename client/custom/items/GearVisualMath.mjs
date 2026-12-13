@@ -25,6 +25,7 @@ export function validateGearVisuals(input){
             const r=common(row);if(seen.has(r.id))fail('Visual layer IDs must be unique.');seen.add(r.id);
             if(type==='textures'){
                 Object.assign(r,{faces:indices(row.faces,'surface'),source:choice(row.source,['cache','pattern','frames'],'texture source'),pattern:choice(row.pattern,PATTERNS,'pattern'),sourceId:number(row.sourceId,-1,29999,'Source texture',true),frames:[],frameRate:number(row.frameRate,.1,60,'Frame rate'),scroll:vector(row.scroll,2,-8,8,'Scroll speed'),offset:vector(row.offset,2,-32,32,'Texture offset'),scale:vector(row.scale,2,.01,32,'Texture scale'),rotation:number(row.rotation,-360,360,'Texture angle'),spin:number(row.spin,-720,720,'Spin speed'),wrap:choice(row.wrap,['repeat','mirror','clamp'],'texture wrapping'),tint:colour(row.tint),hue:number(row.hue,-180,180,'Hue'),saturation:number(row.saturation,0,4,'Saturation'),brightness:number(row.brightness,0,4,'Brightness'),opacity:number(row.opacity,0,1,'Opacity'),contrast:number(row.contrast,0,4,'Contrast'),seed:number(row.seed,0,2147483647,'Seed',true)});
+                if(row.colorize!==undefined&&row.colorize!=='')r.colorize=colour(row.colorize);
                 r.projection=choice(row.projection??'existing',['existing','xy','xz','yz'],'texture projection');
                 if(r.source==='cache'&&r.sourceId<0)fail('Choose a source texture.');
                 if(!Array.isArray(row.frames)||row.frames.length>VISUAL_LIMITS.frames)fail(`Use at most ${VISUAL_LIMITS.frames} image frames.`);
@@ -84,6 +85,8 @@ export function sampleParticles(row,time){
 }
 export function renderTexture(row,size,time,source){
     const pixels=new Uint8Array(size*size*4),angle=(row.rotation+row.spin*time)*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle),tint=rgb(row.tint);
+    const colorize=typeof row.colorize==='string'&&/^#[0-9a-f]{6}$/i.test(row.colorize)?rgb(row.colorize):null;
+    const colorizeHi=colorize?Math.min(255,Math.max(170,Math.max(colorize[0],colorize[1],colorize[2])+150)):255;
     const palette=source?null:Array.from({length:256},(_,i)=>gradient(row.colours,i/255));
     const wrap=n=>row.wrap==='clamp'?Math.max(0,Math.min(.99999,n)):row.wrap==='mirror'?1-Math.abs(mod(n,2)-1):mod(n,1);
     for(let y=0;y<size;y++)for(let x=0;x<size;x++){
@@ -101,6 +104,16 @@ export function renderTexture(row,size,time,source){
             else if(row.pattern==='stars')value=random(row.seed,Math.floor(u*32)+Math.floor(v*32)*32)>.965?.6+.4*Math.sin(time*3+u*9):.03;
             else value=noise;
             colour=palette[Math.max(0,Math.min(255,Math.round(value*255)))];
+        }
+        if(colorize){
+            const lum=(colour[0]*.299+colour[1]*.587+colour[2]*.114)/255;
+            if(lum<=.55){
+                const t=Math.pow(lum/.55,.9),k=.08+.92*t;
+                colour=[colorize[0]*k,colorize[1]*k,colorize[2]*k];
+            }else{
+                const t=((lum-.55)/.45)*.78;
+                colour=[mix(colorize[0],colorizeHi,t),mix(colorize[1],colorizeHi,t),mix(colorize[2],colorizeHi,t)];
+            }
         }
         const high=Math.max(...colour),low=Math.min(...colour),chroma=high-low;
         if(chroma>0&&row.hue){let h=(high===colour[0]?(colour[1]-colour[2])/chroma:high===colour[1]?(colour[2]-colour[0])/chroma+2:(colour[0]-colour[1])/chroma+4);h=mod(h+row.hue/60,6);const z=chroma*(1-Math.abs(h%2-1));colour=(h<1?[chroma,z,0]:h<2?[z,chroma,0]:h<3?[0,chroma,z]:h<4?[0,z,chroma]:h<5?[z,0,chroma]:[chroma,0,z]).map(n=>n+low);}

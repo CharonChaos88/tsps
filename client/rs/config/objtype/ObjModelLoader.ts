@@ -1,5 +1,6 @@
 import { DEBUG_MODEL_ID, dumpModelColors } from "../../../custom/items/ColorDebugUtil";
 import { CustomItemRegistry } from "../../../custom/items/CustomItemRegistry";
+import { CustomItemTextureRegistry } from "../../../custom/items/CustomItemTextureRegistry";
 import { CustomModelRegistry } from "../../../custom/items/CustomModelRegistry";
 import { GearVisualRegistry } from "../../../custom/items/GearVisualRegistry";
 import { Model } from "../../model/Model";
@@ -23,7 +24,7 @@ export class ObjModelLoader {
     }
 
     getModel(id: number, count: number): Model | undefined {
-        const revision = CustomItemRegistry.revision + CustomModelRegistry.revision;
+        const revision = CustomItemRegistry.revision + CustomModelRegistry.revision + CustomItemTextureRegistry.revision;
         if (this.customRevision !== revision) {
             this.clearCache();
             this.customRevision = revision;
@@ -65,6 +66,10 @@ export class ObjModelLoader {
             dumpModelColors(objType.model, modelData.faceColors);
         }
 
+        const hasTexFx = CustomItemTextureRegistry.has(id);
+        const origColors = hasTexFx ? new Uint16Array(modelData.faceColors) : undefined;
+        const origTextures = hasTexFx ? (modelData.faceTextures ? new Int16Array(modelData.faceTextures) : null) : undefined;
+
         if (objType.resizeX !== 128 || objType.resizeY !== 128 || objType.resizeZ !== 128) {
             modelData.resize(objType.resizeX, objType.resizeY, objType.resizeZ);
         }
@@ -84,6 +89,10 @@ export class ObjModelLoader {
             for (let i = 0; i < objType.retextureFrom.length; i++) {
                 modelData.retexture(objType.retextureFrom[i], objType.retextureTo[i]);
             }
+        }
+
+        if (hasTexFx) {
+            CustomItemTextureRegistry.applyToModelData(id, modelData, origColors, origTextures);
         }
 
         model = modelData.light(

@@ -1,9 +1,22 @@
 import { useEffect, useState } from "react";
 import type { OsrsClient } from "../../game/OsrsClient";
 import { ModelData } from "../../rs/model/ModelData";
+import type { TextureLoader } from "../../rs/texture/TextureLoader";
+import { getPaletteBrightness } from "../../rs/util/ColorUtil";
 import { ItemIconRenderer } from "../../ui/item/ItemIconRenderer";
 import { CustomItemRegistry } from "../items/CustomItemRegistry";
+import { CustomItemTextureRegistry } from "../items/CustomItemTextureRegistry";
 import { CustomModelRegistry } from "../items/CustomModelRegistry";
+import { GearTextureLoader } from "../items/GearTextureLoader";
+import {
+    type ItemTextureEffect,
+    applyItemTextureEffectsToModelData,
+    isNativeCacheTextureEffect,
+    itemTextureEffectDynamicKey,
+    renderItemTextureEffectPixels,
+} from "../items/ItemTextureEffects";
+
+const ICON_PREVIEW_TEXTURE_START = 31000;
 
 export type DropModelIconSpec = {
     modelId: number | null;
@@ -12,6 +25,7 @@ export type DropModelIconSpec = {
     recolorTo?: readonly number[];
     retextureFrom?: readonly number[];
     retextureTo?: readonly number[];
+    textureEffects?: readonly ItemTextureEffect[];
     zoom2d?: number;
     xan2d?: number;
     yan2d?: number;
@@ -37,7 +51,7 @@ function getRendererEntry(client: OsrsClient | undefined): CachedRenderer | null
     if (!client) return null;
     const { objTypeLoader, modelLoader, textureLoader } = client;
     if (!objTypeLoader || !modelLoader || !textureLoader) return null;
-    const contentKey = `${CustomItemRegistry.revision}:${CustomModelRegistry.revision}`;
+    const contentKey = `${CustomItemRegistry.revision}:${CustomModelRegistry.revision}:${CustomItemTextureRegistry.revision}`;
     let entry = renderers.get(objTypeLoader);
     if (!entry) {
         entry = {
@@ -72,6 +86,10 @@ function renderDropModelUrl(client: OsrsClient | undefined, spec: DropModelIconS
         return null;
     }
     if (!modelData) return null;
+    const origColors = spec.textureEffects?.length ? new Uint16Array(modelData.faceColors) : undefined;
+    const origTextures = spec.textureEffects?.length
+        ? (modelData.faceTextures ? new Int16Array(modelData.faceTextures) : null)
+        : undefined;
     const rx = spec.resizeX ?? 128;
     const ry = spec.resizeY ?? 128;
     const rz = spec.resizeZ ?? 128;
@@ -88,16 +106,64 @@ function renderDropModelUrl(client: OsrsClient | undefined, spec: DropModelIconS
     for (let i = 0; i < Math.min(fromTex.length, toTex.length); i++) {
         modelData.retexture(fromTex[i], toTex[i]);
     }
+    const dynamicEffects = new Map<number, ItemTextureEffect>();
+    if (spec.textureEffects?.length) {
+        const keyToId = new Map<string, number>();
+        let nextId = ICON_PREVIEW_TEXTURE_START;
+        applyItemTextureEffectsToModelData(
+            modelData,
+            spec.textureEffects,
+            (effect) => {
+                if (isNativeCacheTextureEffect(effect)) return effect.textureId;
+                const key = itemTextureEffectDynamicKey(effect);
+                let id = keyToId.get(key);
+                if (id === undefined) {
+                    id = nextId++;
+                    keyToId.set(key, id);
+                    dynamicEffects.set(id, effect);
+                }
+                return id;
+            },
+            origColors,
+            origTextures,
+        );
+    }
     try {
+        const baseLoader: TextureLoader =
+            client.textureLoader instanceof GearTextureLoader ? client.textureLoader.base : client.textureLoader;
+        const brightness = getPaletteBrightness();
+        const dynamicPixels = new Map<number, Int32Array>();
+        for (const [texId, effect] of dynamicEffects.entries()) {
+            dynamicPixels.set(texId, renderItemTextureEffectPixels(effect, baseLoader, 0, 128, brightness));
+        }
+        const iconTexLoader: TextureLoader = dynamicPixels.size > 0
+            ? new Proxy(client.textureLoader, {
+                get(target, prop, receiver) {
+                    if (prop === "isSd") return (id: number) => (dynamicPixels.has(id) ? true : target.isSd(id));
+                    if (prop === "getPixelsArgb" || prop === "getPixelsRgb") {
+                        return (id: number, size: number, flipH: boolean, b: number, frame?: number) => {
+                            const custom = dynamicPixels.get(id);
+                            if (custom) return custom;
+                            return (target as any)[prop](id, size, flipH, b, frame);
+                        };
+                    }
+                    const value = Reflect.get(target, prop, receiver);
+                    return typeof value === "function" ? value.bind(target) : value;
+                },
+            })
+            : client.textureLoader;
         const lit = modelData.light(
-            client.textureLoader,
+            iconTexLoader,
             (spec.ambient ?? 0) + 64,
             (spec.contrast ?? 0) + 768,
             -50,
             -10,
             -50,
         );
-        const canvas = entry.renderer.renderModelToCanvas(
+        const iconRenderer = dynamicPixels.size > 0
+            ? new ItemIconRenderer(client.objTypeLoader, client.modelLoader, iconTexLoader, client.cacheSystem)
+            : entry.renderer;
+        const canvas = iconRenderer.renderModelToCanvas(
             lit,
             {
                 zoom2d: spec.zoom2d ?? 2000,
@@ -155,6 +221,7 @@ export function ItemIcon({
             dropModel.resizeX ?? "", dropModel.resizeY ?? "", dropModel.resizeZ ?? "",
             dropModel.ambient ?? "", dropModel.contrast ?? "",
             (dropModel.recolorFrom ?? []).join(","), (dropModel.recolorTo ?? []).join(","),
+            dropModel.textureEffects?.length ? JSON.stringify(dropModel.textureEffects) : "",
             dropModel.extraModels?.size ?? 0,
         ].join("|")
         : "";

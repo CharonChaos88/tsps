@@ -60,6 +60,7 @@ export const assetBytesPath = (kind: AssetKind, id: number) => `/asset-bytes?${q
 export const npcAnimationsPath = (id: number) => `/npc-animations?${query({ id })}`;
 export const animationBodiesPath = (id: number) => `/animation-bodies?${query({ id })}`;
 export const gameplayPath = (kind: "item" | "npc", id: number) => `/api/cache-gameplay?${query({ kind, id })}`;
+export const makeoverStylesPath = () => "/api/cache-makeover-styles";
 export const specialWeaponsPath = (q = "") => `/api/cache-special-weapons${q ? `?${query({ q })}` : ""}`;
 export const shopsPath = (scope?: "custom" | "regular") => `/api/cache-shops${scope ? `?${query({ scope })}` : ""}`;
 export const shopLookupPath = (itemIds: readonly number[], npcIds: readonly number[] = []) =>

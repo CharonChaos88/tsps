@@ -29,8 +29,47 @@ function dead(target) {
   return target.getHitpoints() <= 0 || target.isDyingReturn?.() === true || target.isDyingFunction?.() === true;
 }
 
+function sourceNameOf(source) {
+  if (!source) return null;
+  if (typeof source === "string") {
+    const trimmed = source.trim();
+    return trimmed || null;
+  }
+  const name = source.getDefinition?.()?.getName?.() ?? source.name;
+  return typeof name === "string" && name.trim() ? name.trim() : null;
+}
+
+function targetNameOf(target) {
+  if (target.isNpc?.()) {
+    return target.getAsNpc?.()?.getCurrentDefinition?.()?.getName?.() || "the monster";
+  }
+  if (target.isPlayer?.()) {
+    return target.getAsPlayer?.()?.getUsername?.() || "your target";
+  }
+  return "your target";
+}
+
+function notifyBurnApplied(attacker, target, source, alreadyBurning, attackerAlreadyBurning) {
+  const sourceName = sourceNameOf(source);
+  if (!alreadyBurning && target.isPlayer?.()) {
+    const victim = target.getAsPlayer?.();
+    victim?.sendMessage?.("You have been burned!");
+    if (sourceName) {
+      victim?.sendMessage?.(`You have been burned by a ${sourceName}!`);
+    }
+  }
+  // Mirror CombatFactory.poisonEntity: the player who landed the burn hears it
+  // in their own chatbox, whichever kind of target took it; monsters never chat.
+  if (!attackerAlreadyBurning && attacker.isPlayer?.() && attacker !== target) {
+    const name = targetNameOf(target);
+    attacker.getAsPlayer?.()?.sendMessage?.(
+      sourceName ? `You have burned ${name} with a ${sourceName}!` : `You have burned ${name}!`,
+    );
+  }
+}
+
 function applyBurn(event) {
-  const { attacker, target, severity = "normal", damage = 10 } = event;
+  const { attacker, target, severity = "normal", damage = 10, source = null } = event;
   if (!target || !attacker || !target.isRegistered() || dead(target) || immune(target, severity)) return;
   const now = core.World.getProcessCycle();
   let state = activeBurns.get(target);
@@ -41,6 +80,8 @@ function applyBurn(event) {
       state = null;
     }
   }
+  const alreadyBurning = Boolean(state && state.stacks.length > 0);
+  const attackerAlreadyBurning = Boolean(state && state.stacks.some((stack) => stack.attacker === attacker));
   if (!state) {
     state = { stacks: [], nextDamageCycle: now + INTERVAL, task: null };
     activeBurns.set(target, state);
@@ -90,6 +131,7 @@ function applyBurn(event) {
   if (state.stacks.length >= MAX_STACKS) return;
   state.stacks.push({ attacker, expiresAt: now + Math.max(1, Math.floor(damage)) * INTERVAL });
   event.applied = true;
+  notifyBurnApplied(attacker, target, source, alreadyBurning, attackerAlreadyBurning);
 }
 
 function remainingBurn(event) {

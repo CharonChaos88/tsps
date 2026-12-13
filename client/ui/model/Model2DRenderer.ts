@@ -1,3 +1,4 @@
+import { isGearTextureId } from "../../custom/items/GearVisualRegistry";
 import { COSINE, SINE } from "../../rs/MathConstants";
 import { ObjModelLoader } from "../../rs/config/objtype/ObjModelLoader";
 import type { ObjTypeLoader } from "../../rs/config/objtype/ObjTypeLoader";
@@ -38,6 +39,10 @@ export type Model2DParams = {
     lightX?: number;
     lightY?: number;
     lightZ?: number;
+    /** Animation clock in milliseconds for scrolling/frame-cycled textures (e.g. Fire cape). */
+    textureTimeMs?: number;
+    /** Live preview overrides for dynamic texture IDs (e.g. unsaved custom texture effects). */
+    customTextures?: ReadonlyMap<number, { size: number; pixels: Int32Array }>;
 };
 
 /**
@@ -106,6 +111,8 @@ export class Model2DRenderer {
             !!params.orthographic,
             undefined,
             params.depthTest === true,
+            params.textureTimeMs,
+            params.customTextures,
         );
         const can = document.createElement("canvas");
         can.width = sw;
@@ -200,12 +207,15 @@ export class Model2DRenderer {
                 zoom3d: params.zoom3d,
                 offsetX2d: params.offsetX2d ?? 0,
                 offsetY2d: params.offsetY2d ?? 0,
+                modelHeightOffset2d: params.modelHeightOffset2d,
             },
             sw,
             sh,
             !!params.orthographic,
             { centerX: params.centerX, centerY: params.centerY },
             params.depthTest === true,
+            params.textureTimeMs,
+            params.customTextures,
         );
 
         const can = reuseCanvas ?? document.createElement("canvas");
@@ -448,6 +458,8 @@ export class Model2DRenderer {
             orthographic,
             { centerX: 0, centerY: 0, dx, dy },
             params.depthTest === true,
+            params.textureTimeMs,
+            params.customTextures,
         );
 
         const can = reuseCanvas ?? document.createElement("canvas");
@@ -465,23 +477,38 @@ export class Model2DRenderer {
 
     private texPaletteRevision = getPaletteRevision();
 
-    private getTexture(id: number) {
+    private getTexture(
+        id: number,
+        frameIdx = 0,
+        customTextures?: ReadonlyMap<number, { size: number; pixels: Int32Array }>,
+    ) {
+        const custom = customTextures?.get(id);
+        if (custom) return custom;
         if (this.texPaletteRevision !== getPaletteRevision()) {
             this.texCache.clear();
             this.texPaletteRevision = getPaletteRevision();
         }
-        const cached = this.texCache.get(id);
-        if (cached) return cached;
         const size = 128;
+        if (isGearTextureId(id)) {
+            try {
+                const pixels = this.textureLoader.getPixelsArgb(id, size, true, getPaletteBrightness(), frameIdx);
+                return { size, pixels } as const;
+            } catch {
+                return { size: 0, pixels: new Int32Array(0) } as const;
+            }
+        }
+        const cacheKey = frameIdx > 0 ? id + frameIdx * 65536 : id;
+        const cached = this.texCache.get(cacheKey);
+        if (cached) return cached;
         try {
             // Native textures carry the same gamma as the palette.
-            const pixels = this.textureLoader.getPixelsArgb(id, size, true, getPaletteBrightness());
+            const pixels = this.textureLoader.getPixelsArgb(id, size, true, getPaletteBrightness(), frameIdx);
             const res = { size, pixels } as const;
-            this.texCache.set(id, res);
+            this.texCache.set(cacheKey, res);
             return res;
         } catch {
             const res = { size: 0, pixels: new Int32Array(0) } as const;
-            this.texCache.set(id, res);
+            this.texCache.set(cacheKey, res);
             return res;
         }
     }
@@ -504,6 +531,8 @@ export class Model2DRenderer {
         orthographic: boolean = false,
         frame?: { centerX?: number; centerY?: number; dx?: number; dy?: number },
         depthTest: boolean = false,
+        textureTimeMs?: number,
+        customTextures?: ReadonlyMap<number, { size: number; pixels: Int32Array }>,
     ): Uint8ClampedArray {
         // Sanity check: prevent OOM from extreme dimensions
         // Up to a 4K screen's worth (a full-screen overlay model cut to its widget); ~38 MB at most
@@ -747,7 +776,8 @@ export class Model2DRenderer {
                     const R = (((src >> 16) & 255) * shade) | 0,
                         G = (((src >> 8) & 255) * shade) | 0,
                         B = ((src & 255) * shade) | 0;
-                    const ai = Math.max(0, Math.min(255, faceAlpha & 255));
+                    const baseAlpha = Math.max(0, Math.min(255, faceAlpha & 255));
+                    const ai = aT >= 255 ? baseAlpha : Math.round((aT * baseAlpha) / 255);
                     // ai == 0 means fully transparent face
                     if (ai > 0) {
                         plot(idx, R, G, B, ai);
@@ -1045,12 +1075,37 @@ export class Model2DRenderer {
             if (faceTexId !== -1 && (model as any).uvs) {
                 const uvs = (model as any).uvs as number[];
                 const uvIndex = f * 6;
-                const u0 = uvs[uvIndex + 0];
-                const v0 = uvs[uvIndex + 1];
-                const u1 = uvs[uvIndex + 2];
-                const v1 = uvs[uvIndex + 3];
-                const u2 = uvs[uvIndex + 4];
-                const v2 = uvs[uvIndex + 5];
+                let u0 = uvs[uvIndex + 0];
+                let v0 = uvs[uvIndex + 1];
+                let u1 = uvs[uvIndex + 2];
+                let v1 = uvs[uvIndex + 3];
+                let u2 = uvs[uvIndex + 4];
+                let v2 = uvs[uvIndex + 5];
+                let texFrame = 0;
+                if (textureTimeMs !== undefined && !customTextures?.has(faceTexId) && !isGearTextureId(faceTexId)) {
+                    try {
+                        const mat = this.textureLoader.getMaterial?.(faceTexId);
+                        if (mat) {
+                            const timeSec = textureTimeMs / 1000;
+                            if (mat.animU !== 0 || mat.animV !== 0) {
+                                const scrollU = (timeSec / 0.02) * mat.animU * (1.0 / 128.0);
+                                const scrollV = (timeSec / 0.02) * mat.animV * (1.0 / 128.0);
+                                u0 += scrollU;
+                                u1 += scrollU;
+                                u2 += scrollU;
+                                v0 += scrollV;
+                                v1 += scrollV;
+                                v2 += scrollV;
+                            }
+                            if ((mat.frameCount ?? 1) > 1) {
+                                const speed = Math.max(1, mat.animSpeed || 1);
+                                texFrame = Math.floor((timeSec / 0.02) * speed) % mat.frameCount;
+                            }
+                        }
+                    } catch {
+                        // Keep static UVs when material metadata is unavailable.
+                    }
+                }
                 let i0 = model.faceColors1 ? model.faceColors1[f] : 126;
                 let i1 = model.faceColors2 ? model.faceColors2[f] : 126;
                 let i2v = model.faceColors3 ? model.faceColors3[f] : 126;
@@ -1060,7 +1115,7 @@ export class Model2DRenderer {
                 } else if (i2v < 0) {
                     i2v = i1 > 0 ? i1 : i0;
                 }
-                const tex = this.getTexture(faceTexId);
+                const tex = this.getTexture(faceTexId, texFrame, customTextures);
                 const poly = [
                     { x: cxv[a], y: cyv[a], z: zc[a], u: u0, v: v0, i: i0 },
                     { x: cxv[b], y: cyv[b], z: zc[b], u: u1, v: v1, i: i1 },

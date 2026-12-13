@@ -33,6 +33,7 @@ const getWeaponInterfaces = () =>
 const getCombatSpecial = () =>
   requireGameModule(path.join("game", "content", "combat", "CombatSpecial")).CombatSpecial;
 const { CacheDefinitions } = requireGameModule("game/cache/CacheDefinitions");
+const { normalizeSpecialAttack } = require("../combat/CustomSpecialAttack.Schema.cjs");
 
 /**
  * custom-items.json `specialAttack`: { from?, energy? }, at least one of them. It gives the weapon
@@ -41,15 +42,12 @@ const { CacheDefinitions } = requireGameModule("game/cache/CacheDefinitions");
  * percent, else what its special costs (for `from` when borrowed).
  */
 function validateSpecialAttack(row) {
-  const special = row.specialAttack;
-  const isObject = special && typeof special === "object" && !Array.isArray(special);
-  const valid = isObject
-    && Object.keys(special).every((key) => key === "from" || key === "energy")
-    && (special.from !== undefined || special.energy !== undefined)
-    && (special.from === undefined || (Number.isInteger(special.from) && special.from > 0 && special.from !== row.id))
-    && (special.energy === undefined || (Number.isInteger(special.energy) && special.energy >= 1 && special.energy <= 100));
-  if (!valid) {
-    throw new Error(`[custom-items] invalid specialAttack for item ${row.id}: { "from"?: <another item id>, "energy"?: 1-100 }, at least one`);
+  try {
+    normalizeSpecialAttack(row.specialAttack, row.id);
+  } catch (error) {
+    const msg = String(error?.message ?? error);
+    if (msg.includes(`invalid specialAttack for item ${row.id}`)) throw error;
+    throw new Error(`[custom-items] invalid specialAttack for item ${row.id}: ${msg}`);
   }
 }
 

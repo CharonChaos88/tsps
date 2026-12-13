@@ -21,6 +21,7 @@ import type { GameSocket } from "./GameSocket";
 import { send } from "./send";
 import { WebRtcGameSocket } from "./WebRtcGameSocket";
 import { CustomItemRegistry } from "../../../custom/items/CustomItemRegistry";
+import { CustomNpcAppearanceRegistry } from "../../../custom/npcs/CustomNpcAppearanceRegistry";
 import { CustomNpcChatheadRegistry } from "../../../custom/npcs/CustomNpcChatheadRegistry";
 import { resetServerSprites } from "../../../custom/sprites/ServerSprites";
 import { CustomModelRegistry } from "../../../custom/items/CustomModelRegistry";
@@ -56,6 +57,7 @@ export function initServerConnection(url: string = DEFAULT_URL): void {
         CustomItemRegistry.clear();
         CustomModelRegistry.clear();
         CustomNpcChatheadRegistry.clear();
+        CustomNpcAppearanceRegistry.clear();
         CustomAnimationRegistry.clear();
         SampledAnimationRegistry.clear();
         replaceDefinitionArchives([]);
@@ -69,7 +71,7 @@ export function initServerConnection(url: string = DEFAULT_URL): void {
         client?.locTypeLoader?.clearCache();
         client?.renderer?.invalidateDefinitionCaches();
         void client?.workerPool?.runAll((worker: any) => worker.setCustomContent({
-            gamemodeId: "connection-reset", datasets: [{ key: "customItems", rows: [] }, { key: "customModels", rows: [] }, {key:"customSampledAnimations",rows:[]}, {key:"customAnimations",rows:[{kind:"reset"}]}, { key: "definitionArchives", rows: [] }, { key: "customDefinitions", rows: [] }],
+            gamemodeId: "connection-reset", datasets: [{ key: "customItems", rows: [] }, { key: "customModels", rows: [] }, { key: "customNpcAppearances", rows: [] }, {key:"customSampledAnimations",rows:[]}, {key:"customAnimations",rows:[{kind:"reset"}]}, { key: "definitionArchives", rows: [] }, { key: "customDefinitions", rows: [] }],
         })).catch((error: unknown) => console.error("Archived worker reset failed", error));
         state.playerSyncContext = new PlayerSyncContext();
         state.playerUpdateDecoder = new PlayerUpdateDecoder();

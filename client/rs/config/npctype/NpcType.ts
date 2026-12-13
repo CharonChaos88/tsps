@@ -1,3 +1,4 @@
+import { CustomNpcAppearanceRegistry } from "../../../custom/npcs/CustomNpcAppearanceRegistry";
 import { EntityOps } from "../EntityOps";
 import { CacheInfo } from "../../cache/CacheInfo";
 import { ByteBuffer } from "../../io/ByteBuffer";
@@ -28,7 +29,10 @@ export enum NpcDrawPriority {
  * Whether the type has a model to draw. A model id of -1 (the server's body customisation, e.g.
  * the Hueycoatl's sunk tail) loads nothing, so the whole NPC is drawn as nothing and can't be clicked.
  */
-export function npcTypeHasModel<T extends { modelIds?: number[] }>(type: T | undefined): type is T {
+export function npcTypeHasModel<T extends { id?: number; modelIds?: number[] }>(type: T | undefined): type is T {
+    if (type && typeof type.id === "number" && CustomNpcAppearanceRegistry.has(type.id)) {
+        return true;
+    }
     const ids = type?.modelIds;
     return !!ids && ids.length > 0 && ids.every((id) => id >= 0);
 }

@@ -249,6 +249,8 @@ export function initDynamicNpcAnimLoader(host: WebGLOsrsRendererHost, ): void {
                 host.osrsClient.varManager,
                 undefined,
                 () => host.osrsClient.clientPlugins.hdSettings?.(),
+                host.osrsClient.idkTypeLoader,
+                host.osrsClient.objTypeLoader,
             );
             host.dynamicNpcAnimLoader.setTextureIdIndexMap(host.textureIdIndexMap);
         } catch (e) {

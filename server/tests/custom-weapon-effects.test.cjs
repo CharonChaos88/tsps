@@ -200,10 +200,11 @@ test("WeaponEffects executes poison, venom, burn, freeze, lifesteal, prayer rest
   assert.equal(h.poisoned.length, 2);
   assert.deepEqual(h.poisoned.map((p) => [p.severity, p.orbType]), [[25, 1], [8, 2]]);
 
-  // Burn emitted to Burns plugin.
-  const burn = h.emitted.find((e) => e.name === "combat:apply-burn");
+  // Burn emitted to Burns plugin with the weapon source for chatbox notifications.
+  const burn = h.emitted.find((e) => e.name === "combat:burn");
   assert.ok(burn);
   assert.equal(burn.payload.damage, 12);
+  assert.equal(burn.payload.source?.getId?.(), 50008);
 
   // Freeze applied (10 ticks * 0.6s = 6s).
   assert.equal(h.frozen.length, 1);

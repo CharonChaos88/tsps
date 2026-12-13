@@ -420,6 +420,8 @@ export class WebGPUActors {
             client.varManager,
             undefined,
             () => client.clientPlugins.hdSettings?.(),
+            client.idkTypeLoader,
+            client.objTypeLoader,
         );
         loader.setTextureIdIndexMap(this.textureIdIndexMap);
         this.dynamicNpcLoader = loader;

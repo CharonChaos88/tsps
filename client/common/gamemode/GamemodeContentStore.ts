@@ -1,4 +1,6 @@
+import { CustomItemTextureRegistry } from "../../custom/items/CustomItemTextureRegistry";
 import { GearVisualRegistry } from "../../custom/items/GearVisualRegistry";
+import { CustomNpcAppearanceRegistry } from "../../custom/npcs/CustomNpcAppearanceRegistry";
 import { CustomNpcChatheadRegistry } from "../../custom/npcs/CustomNpcChatheadRegistry";
 import { SampledAnimationRegistry, type SampledAnimationRow } from "../../custom/animations/SampledAnimationRegistry";
 import type {
@@ -502,6 +504,12 @@ export function loadFromPayload(payload: {
                 break;
             case "customNpcChatheads":
                 CustomNpcChatheadRegistry.replace(dataset.rows);
+                break;
+            case "customNpcAppearances":
+                CustomNpcAppearanceRegistry.replace(dataset.rows);
+                break;
+            case "customItemTextures":
+                CustomItemTextureRegistry.replace(dataset.rows);
                 break;
             case "worldTerrainOverrides":
                 worldTerrainOverrides = (dataset.rows as WorldTerrainOverrideRow[]).filter(

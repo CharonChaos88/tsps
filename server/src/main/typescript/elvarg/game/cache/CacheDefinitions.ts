@@ -57,11 +57,13 @@ export interface ServerCustomItem {
     itemDef?: Record<string, unknown>;
     models?: Record<string, string>;
     /** A special attack bar: `from`, another item whose special it uses; `energy`, its cost in percent. */
-    specialAttack?: { from?: number; energy?: number };
+    specialAttack?: { from?: number; energy?: number; custom?: Record<string, unknown> };
     /** Keep this item's worn model for these poses, while respecting empty-hand cues. */
     retainWornModelForAnimations?: number[];
     /** Item-owned client visuals. Source models and selections are checked by the client registry. */
     visuals?: {version:1;models:unknown[]};
+    /** Per-color-slot and per-texture-slot animated/custom texture effects. */
+    textureEffects?: unknown[];
 }
 
 type CustomItemDataset = { key: "customItems" | "customItemsBatch"; rows: unknown[] };
@@ -857,6 +859,12 @@ export class CacheDefinitions {
                 const visuals=raw.visuals as ServerCustomItem['visuals'];
                 if(!visuals||visuals.version!==1||!Array.isArray(visuals.models)||visuals.models.length>5||Buffer.byteLength(JSON.stringify(visuals))>2*1024*1024)throw new Error(`[custom-items] ${id} has invalid visuals`);
                 item.visuals=structuredClone(visuals);
+            }
+            if (raw.textureEffects !== undefined) {
+                if (!Array.isArray(raw.textureEffects) || raw.textureEffects.length > 16) {
+                    throw new Error(`[custom-items] ${id} has invalid textureEffects`);
+                }
+                item.textureEffects = structuredClone(raw.textureEffects);
             }
             for (const rawModelId of Object.keys(item.models ?? {})) {
                 const modelId = Number(rawModelId);

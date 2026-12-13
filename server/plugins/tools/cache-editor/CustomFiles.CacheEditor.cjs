@@ -13,6 +13,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const { deflateSync } = require("node:zlib");
 const Assets = require("./Assets.CacheEditor.cjs");
 const { normalizeWeaponEffects } = require("../../combat/WeaponEffects.Schema.cjs");
+const { normalizeSpecialAttack } = require("../../combat/CustomSpecialAttack.Schema.cjs");
 
 const CUSTOM_ITEMS_FILE = "custom-items.json";
 const CUSTOM_NPCS_FILE = "custom-npcs.json";
@@ -26,6 +27,11 @@ const ITEM_MODEL_FIELDS = [
   "maleHeadModel", "maleHeadModel2", "femaleHeadModel", "femaleHeadModel2",
 ];
 const ITEM_BOOL_FIELDS = new Set(["doubleHanded", "stackable", "tradeable", "dropable", "sellable"]);
+const TEXTURE_EFFECT_PATTERNS = new Set(["flame", "water", "noise", "runes", "stripes", "checker", "gradient", "stars"]);
+const TEXTURE_EFFECT_WRAPS = new Set(["repeat", "mirror", "clamp"]);
+const TEXTURE_EFFECT_PROJECTIONS = new Set(["box", "xy", "xz", "yz", "existing"]);
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const MAX_ITEM_TEXTURE_EFFECTS = 16;
 const NPC_BOOL_FIELDS = new Set(["aggressive", "poisonous", "venomous", "immunePoison", "immuneVenom"]);
 const NPC_INT_LIMITS = {
   maxHit: [0, 10000],
@@ -283,6 +289,75 @@ const CHATHEAD_INT_LIMITS = {
   animationId: [-1, 65534],
 };
 
+const NPC_APPEARANCE_SLOTS = new Set([
+  "head", "cape", "amulet", "weapon", "body", "shield", "legs", "gloves", "boots",
+]);
+
+function normalizeNpcAppearance(raw, npcId) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw httpError(`NPC ${npcId}: playerAppearance must be an object or null`);
+  }
+  const gender = raw.gender === "female" ? "female" : raw.gender === "male" ? "male" : null;
+  if (!gender) throw httpError(`NPC ${npcId}: playerAppearance.gender must be "male" or "female"`);
+
+  const rawKits = raw.kits === undefined ? [] : raw.kits;
+  if (!Array.isArray(rawKits) || rawKits.length > 7) {
+    throw httpError(`NPC ${npcId}: playerAppearance.kits must be an array of up to 7 integers`);
+  }
+  const kits = Array.from({ length: 7 }, (_, i) => {
+    const val = rawKits[i] === undefined ? -1 : Number(rawKits[i]);
+    if (!Number.isInteger(val) || val < -1 || val > 65534) {
+      throw httpError(`NPC ${npcId}: playerAppearance.kits[${i}] must be an integer -1..65534`);
+    }
+    return val;
+  });
+
+  const rawColors = raw.colors === undefined ? [] : raw.colors;
+  if (!Array.isArray(rawColors) || rawColors.length > 5) {
+    throw httpError(`NPC ${npcId}: playerAppearance.colors must be an array of up to 5 integers`);
+  }
+  const colors = Array.from({ length: 5 }, (_, i) => {
+    const val = rawColors[i] === undefined ? 0 : Number(rawColors[i]);
+    if (!Number.isInteger(val) || val < 0 || val > 255) {
+      throw httpError(`NPC ${npcId}: playerAppearance.colors[${i}] must be an integer 0..255`);
+    }
+    return val;
+  });
+
+  const equipment = {};
+  if (raw.equipment !== undefined && raw.equipment !== null) {
+    if (typeof raw.equipment !== "object" || Array.isArray(raw.equipment)) {
+      throw httpError(`NPC ${npcId}: playerAppearance.equipment must be an object`);
+    }
+    for (const [slot, rawItemId] of Object.entries(raw.equipment)) {
+      if (!NPC_APPEARANCE_SLOTS.has(slot)) {
+        throw httpError(`NPC ${npcId}: unknown equipment slot "${slot}"`);
+      }
+      if (rawItemId === null || rawItemId === undefined || rawItemId === -1) continue;
+      const itemId = Number(rawItemId);
+      if (!Number.isInteger(itemId) || itemId < 0 || itemId >= 65535) {
+        throw httpError(`NPC ${npcId}: playerAppearance.equipment.${slot} must be a valid item ID`);
+      }
+      equipment[slot] = itemId;
+    }
+  }
+
+  const pronouns = raw.pronouns === undefined || raw.pronouns === null
+    ? undefined
+    : Number(raw.pronouns);
+  if (pronouns !== undefined && (!Number.isInteger(pronouns) || pronouns < 0 || pronouns > 2)) {
+    throw httpError(`NPC ${npcId}: playerAppearance.pronouns must be 0, 1, or 2`);
+  }
+
+  return {
+    gender,
+    ...(pronouns !== undefined ? { pronouns } : {}),
+    kits,
+    colors,
+    equipment,
+  };
+}
+
 function normalizeNpcChathead(raw, npcId, resolvedModelIds = null) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw httpError(`NPC ${npcId}: chathead must be an object or null`);
@@ -497,15 +572,151 @@ function saveRegularNpcGameplay(core, root, payload) {
   };
 }
 
+function normalizeItemTextureEffects(raw, itemId) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw httpError(`Item ${itemId}: textureEffects must be an array`);
+  if (raw.length > MAX_ITEM_TEXTURE_EFFECTS) {
+    throw httpError(`Item ${itemId}: keep at most ${MAX_ITEM_TEXTURE_EFFECTS} texture effects`);
+  }
+  const round = (n, d = 4) => Math.round(n * (10 ** d)) / (10 ** d);
+  const clamp = (val, min, max, label) => {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < min || n > max) {
+      throw httpError(`Item ${itemId}: textureEffect ${label} must be between ${min} and ${max}`);
+    }
+    return n;
+  };
+  const seen = new Set();
+  const out = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw httpError(`Item ${itemId}: invalid textureEffect entry`);
+    }
+    const target = entry.target === "texture" ? "texture" : entry.target === "color" ? "color" : null;
+    if (!target) throw httpError(`Item ${itemId}: textureEffect target must be "color" or "texture"`);
+    const slot = Number(entry.slot);
+    if (!Number.isInteger(slot) || slot < 0 || slot > (target === "color" ? 65535 : 29999)) {
+      throw httpError(`Item ${itemId}: invalid textureEffect slot ${String(entry.slot)}`);
+    }
+    const slotKey = `${target}:${slot}`;
+    if (seen.has(slotKey)) throw httpError(`Item ${itemId}: duplicate textureEffect for ${slotKey}`);
+    seen.add(slotKey);
+
+    const source = entry.source === "pattern" ? "pattern" : entry.source === "cache" ? "cache" : null;
+    if (!source) throw httpError(`Item ${itemId}: textureEffect source must be "cache" or "pattern"`);
+    const projection = entry.projection === undefined ? "box" : entry.projection;
+    if (typeof projection !== "string" || !TEXTURE_EFFECT_PROJECTIONS.has(projection)) {
+      throw httpError(`Item ${itemId}: invalid textureEffect projection "${String(projection)}"`);
+    }
+    const clean = { target, slot, source, projection };
+    if (source === "cache") {
+      const textureId = Number(entry.textureId);
+      if (!Number.isInteger(textureId) || textureId < 0 || textureId > 29999) {
+        throw httpError(`Item ${itemId}: textureEffect textureId must be 0..29999`);
+      }
+      clean.textureId = textureId;
+    } else {
+      const pattern = entry.pattern ?? "flame";
+      if (typeof pattern !== "string" || !TEXTURE_EFFECT_PATTERNS.has(pattern)) {
+        throw httpError(`Item ${itemId}: invalid textureEffect pattern "${String(pattern)}"`);
+      }
+      clean.pattern = pattern;
+      if (!Array.isArray(entry.colours) || entry.colours.length < 2 || entry.colours.length > 8
+        || !entry.colours.every((c) => typeof c === "string" && HEX_COLOR_RE.test(c))) {
+        throw httpError(`Item ${itemId}: textureEffect colours must have 2..8 #rrggbb hex values`);
+      }
+      clean.colours = entry.colours.map((c) => c.toLowerCase());
+    }
+    if (entry.scroll !== undefined) {
+      if (!Array.isArray(entry.scroll) || entry.scroll.length !== 2) {
+        throw httpError(`Item ${itemId}: textureEffect scroll must be [u, v]`);
+      }
+      clean.scroll = [round(clamp(entry.scroll[0], -8, 8, "scroll U")), round(clamp(entry.scroll[1], -8, 8, "scroll V"))];
+    } else if (source === "pattern") {
+      clean.scroll = [0, -0.3];
+    }
+    if (entry.scale !== undefined) {
+      if (!Array.isArray(entry.scale) || entry.scale.length !== 2) {
+        throw httpError(`Item ${itemId}: textureEffect scale must be [u, v]`);
+      }
+      const scale = [round(clamp(entry.scale[0], 0.05, 16, "scale U")), round(clamp(entry.scale[1], 0.05, 16, "scale V"))];
+      if (scale[0] !== 1 || scale[1] !== 1) clean.scale = scale;
+    }
+    if (entry.offset !== undefined) {
+      if (!Array.isArray(entry.offset) || entry.offset.length !== 2) {
+        throw httpError(`Item ${itemId}: textureEffect offset must be [u, v]`);
+      }
+      const offset = [round(clamp(entry.offset[0], -16, 16, "offset U")), round(clamp(entry.offset[1], -16, 16, "offset V"))];
+      if (offset[0] !== 0 || offset[1] !== 0) clean.offset = offset;
+    }
+    if (entry.rotation !== undefined) {
+      const rotation = round(clamp(entry.rotation, -360, 360, "rotation"), 2);
+      if (rotation !== 0) clean.rotation = rotation;
+    }
+    if (entry.spin !== undefined) {
+      const spin = round(clamp(entry.spin, -720, 720, "spin"), 2);
+      if (spin !== 0) clean.spin = spin;
+    }
+    if (entry.wrap !== undefined) {
+      if (typeof entry.wrap !== "string" || !TEXTURE_EFFECT_WRAPS.has(entry.wrap)) {
+        throw httpError(`Item ${itemId}: invalid textureEffect wrap "${String(entry.wrap)}"`);
+      }
+      if (entry.wrap !== "repeat") clean.wrap = entry.wrap;
+    }
+    if (entry.colorize !== undefined && entry.colorize !== null && entry.colorize !== "") {
+      if (typeof entry.colorize !== "string" || !HEX_COLOR_RE.test(entry.colorize)) {
+        throw httpError(`Item ${itemId}: textureEffect colorize must be a #rrggbb hex color`);
+      }
+      clean.colorize = entry.colorize.toLowerCase();
+    }
+    if (entry.tint !== undefined) {
+      if (typeof entry.tint !== "string" || !HEX_COLOR_RE.test(entry.tint)) {
+        throw httpError(`Item ${itemId}: textureEffect tint must be a #rrggbb hex color`);
+      }
+      if (entry.tint.toLowerCase() !== "#ffffff") clean.tint = entry.tint.toLowerCase();
+    }
+    if (entry.hue !== undefined) {
+      const hue = round(clamp(entry.hue, -180, 180, "hue"), 2);
+      if (hue !== 0) clean.hue = hue;
+    }
+    if (entry.saturation !== undefined) {
+      const saturation = round(clamp(entry.saturation, 0, 4, "saturation"), 3);
+      if (saturation !== 1) clean.saturation = saturation;
+    }
+    if (entry.brightness !== undefined) {
+      const brightness = round(clamp(entry.brightness, 0, 4, "brightness"), 3);
+      if (brightness !== 1) clean.brightness = brightness;
+    }
+    if (entry.contrast !== undefined) {
+      const contrast = round(clamp(entry.contrast, 0, 4, "contrast"), 3);
+      if (contrast !== 1) clean.contrast = contrast;
+    }
+    if (entry.opacity !== undefined) {
+      const opacity = round(clamp(entry.opacity, 0, 1, "opacity"), 3);
+      if (opacity !== 1) clean.opacity = opacity;
+    }
+    if (entry.seed !== undefined && source === "pattern") {
+      const seed = Math.round(clamp(entry.seed, 0, 2147483647, "seed"));
+      if (seed !== 1) clean.seed = seed;
+    }
+    if (typeof entry.preset === "string" && entry.preset.trim() && entry.preset.length <= 64) {
+      clean.preset = entry.preset.trim();
+    }
+    out.push(clean);
+  }
+  return out;
+}
+
 function editedGameplaySummary(rows) {
   return rows
-    .filter((row) => row && (row.edited === true || (Array.isArray(row.effects) && row.effects.length > 0)))
+    .filter((row) => row && (row.edited === true || (Array.isArray(row.effects) && row.effects.length > 0) || (Array.isArray(row.textureEffects) && row.textureEffects.length > 0)))
     .map((row) => ({
       id: row.id,
       name: row.name ?? `Item ${row.id}`,
       edited: Boolean(row.edited),
       effectsCount: Array.isArray(row.effects) ? row.effects.filter((e) => e?.enabled !== false).length : 0,
-      hasSpecial: Boolean(row.specialAttack?.from || row.specialAttack?.energy),
+      textureEffectsCount: Array.isArray(row.textureEffects) ? row.textureEffects.length : 0,
+      hasSpecial: Boolean(row.specialAttack?.from || row.specialAttack?.energy || row.specialAttack?.custom),
     }));
 }
 
@@ -606,8 +817,9 @@ function saveRegularItemGameplay(core, root, payload) {
       throw httpError(`Item ${id}: requirements must be an array of 23-24 numbers`);
     }
   }
-  if (input.specialAttack !== undefined && input.specialAttack !== null) {
-    validateSpecialAttack(id, input.specialAttack);
+  let normalizedSpecialAttack = undefined;
+  if (input.specialAttack !== undefined) {
+    normalizedSpecialAttack = input.specialAttack ? validateSpecialAttack(id, input.specialAttack) : null;
   }
   let normalizedEffects = [];
   if (input.effects !== undefined) {
@@ -617,6 +829,10 @@ function saveRegularItemGameplay(core, root, payload) {
       throw httpError(error.message, 400);
     }
   }
+  const hasTextureEffects = input.textureEffects !== undefined;
+  const normalizedTextureEffects = hasTextureEffects
+    ? normalizeItemTextureEffects(input.textureEffects, id)
+    : undefined;
 
   const nextRow = {
     ...(previous ?? {
@@ -670,12 +886,16 @@ function saveRegularItemGameplay(core, root, payload) {
   if (input.requirements !== undefined) {
     nextRow.requirements = input.requirements.map((value) => Math.max(0, Math.min(126, Math.round(Number(value)))));
   }
-  if (input.specialAttack !== undefined) {
-    if (input.specialAttack) nextRow.specialAttack = input.specialAttack;
+  if (normalizedSpecialAttack !== undefined) {
+    if (normalizedSpecialAttack) nextRow.specialAttack = normalizedSpecialAttack;
     else delete nextRow.specialAttack;
   }
   if (normalizedEffects.length > 0) nextRow.effects = normalizedEffects;
   else delete nextRow.effects;
+  if (hasTextureEffects) {
+    if (normalizedTextureEffects.length > 0) nextRow.textureEffects = normalizedTextureEffects;
+    else delete nextRow.textureEffects;
+  }
 
   const nextRows = existingIndex >= 0
     ? rows.map((entry, idx) => (idx === existingIndex ? nextRow : entry))
@@ -787,13 +1007,11 @@ function existingModelPathMap(rows) {
 }
 
 function validateSpecialAttack(id, special) {
-  const isObj = special && typeof special === "object" && !Array.isArray(special);
-  const valid = isObj
-    && Object.keys(special).every((key) => key === "from" || key === "energy")
-    && (special.from !== undefined || special.energy !== undefined)
-    && (special.from === undefined || (Number.isInteger(special.from) && special.from > 0 && special.from !== id))
-    && (special.energy === undefined || (Number.isInteger(special.energy) && special.energy >= 1 && special.energy <= 100));
-  if (!valid) throw httpError(`Invalid specialAttack for item ${id}`);
+  try {
+    return normalizeSpecialAttack(special, id);
+  } catch (error) {
+    throw httpError(String(error?.message ?? `Invalid specialAttack for item ${id}`), 400);
+  }
 }
 
 function resolveItemModels(root, row, otherItems, allNpcs) {
@@ -950,6 +1168,9 @@ function validateItemRow(core, row, allModelIds) {
       throw httpError(error.message, 400);
     }
   }
+  if (row.textureEffects !== undefined) {
+    normalizeItemTextureEffects(row.textureEffects, id);
+  }
 
   const { effects: _serverOnlyEffects, ...clientRow } = row;
   const encoded = deflateSync(Buffer.from(JSON.stringify({ gamemodeId: "server", datasets: [{ key: "customItems", rows: [clientRow] }] })));
@@ -1003,14 +1224,19 @@ function saveItem(core, root, payload) {
       throw httpError(error.message, 400);
     }
   }
+  const normalizedTextureEffects = input.textureEffects !== undefined
+    ? normalizeItemTextureEffects(input.textureEffects, id)
+    : (previous?.textureEffects ? normalizeItemTextureEffects(previous.textureEffects, id) : []);
+  const normalizedSpecialAttack = input.specialAttack ? validateSpecialAttack(id, input.specialAttack) : undefined;
   const nextRow = {
     id,
     ...(input.baseItemId !== undefined && input.baseItemId !== null ? { baseItemId: Number(input.baseItemId) } : {}),
     objType,
     ...(input.itemDef && Object.keys(input.itemDef).length > 0 ? { itemDef: input.itemDef } : {}),
     ...(Object.keys(models).length > 0 ? { models } : {}),
-    ...(input.specialAttack ? { specialAttack: input.specialAttack } : {}),
+    ...(normalizedSpecialAttack ? { specialAttack: normalizedSpecialAttack } : {}),
     ...(normalizedEffects.length > 0 ? { effects: normalizedEffects } : {}),
+    ...(normalizedTextureEffects.length > 0 ? { textureEffects: normalizedTextureEffects } : {}),
     ...(previous?.retainWornModelForAnimations ? { retainWornModelForAnimations: previous.retainWornModelForAnimations } : {}),
     ...(previous?.visuals ? { visuals: previous.visuals } : {}),
   };
@@ -1140,10 +1366,18 @@ function validateNpcRow(core, row, allModelIds) {
   const npcType = row.npcType;
   if (!npcType || typeof npcType !== "object" || Array.isArray(npcType)) throw httpError(`NPC ${id} is missing npcType`);
   if (typeof npcType.name !== "string" || !npcType.name.trim()) throw httpError(`NPC ${id} must have a non-empty name`);
-  if (!Array.isArray(npcType.modelIds) || npcType.modelIds.length === 0) throw httpError(`NPC ${id} needs at least one body model`);
-  for (const modelId of [...npcType.modelIds, ...(npcType.chatheadModelIds ?? []), ...(row.chathead?.modelIds ?? [])]) {
+  if (!row.playerAppearance && (!Array.isArray(npcType.modelIds) || npcType.modelIds.length === 0)) {
+    throw httpError(`NPC ${id} needs at least one body model`);
+  }
+  if (npcType.modelIds !== undefined && !Array.isArray(npcType.modelIds)) {
+    throw httpError(`NPC ${id}: modelIds must be an array`);
+  }
+  for (const modelId of [...(npcType.modelIds ?? []), ...(npcType.chatheadModelIds ?? []), ...(row.chathead?.modelIds ?? [])]) {
     if (!Number.isInteger(modelId) || modelId < 0) throw httpError(`NPC ${id}: invalid model id ${String(modelId)}`);
     if (modelId >= 1000000 && !allModelIds.has(modelId)) throw httpError(`NPC ${id}: references missing custom model ${modelId}`);
+  }
+  if (row.playerAppearance !== undefined) {
+    normalizeNpcAppearance(row.playerAppearance, id);
   }
   if (row.chathead !== undefined) {
     normalizeNpcChathead(row.chathead, id);
@@ -1212,11 +1446,15 @@ function saveNpc(core, root, payload) {
   const allItems = readItems(root);
 
   const { npcType, models, chathead } = resolveNpcModels(root, input, others, allItems);
+  const playerAppearance = input.playerAppearance !== undefined && input.playerAppearance !== null
+    ? normalizeNpcAppearance(input.playerAppearance, id)
+    : undefined;
   const nextRow = {
     id,
     ...(input.baseNpcId !== undefined && input.baseNpcId !== null ? { baseNpcId: Number(input.baseNpcId) } : {}),
     npcType,
     ...(input.npcDef && Object.keys(input.npcDef).length > 0 ? { npcDef: input.npcDef } : {}),
+    ...(playerAppearance ? { playerAppearance } : {}),
     ...(chathead ? { chathead } : {}),
     ...(Object.keys(models).length > 0 ? { models } : {}),
   };
@@ -1317,6 +1555,23 @@ function applyNpcGameplay(core, root) {
   return applied;
 }
 
+/** Collects player-geared NPC appearances from `custom-npcs.json` for client login/live sync. */
+function allNpcAppearances(root) {
+  const byId = new Map();
+  try {
+    for (const entry of readNpcs(root)) {
+      const npcId = Number(entry?.id);
+      if (!Number.isInteger(npcId) || npcId < 0 || !entry?.playerAppearance) continue;
+      try {
+        byId.set(npcId, { npcId, ...normalizeNpcAppearance(entry.playerAppearance, npcId) });
+      } catch {
+        // Ignore malformed appearance rows rather than failing login sync.
+      }
+    }
+  } catch { /* ignore unreadable custom-npcs */ }
+  return [...byId.values()].sort((left, right) => left.npcId - right.npcId);
+}
+
 /** Collects custom chathead configs from both `npc-combat-defs.json` (regular NPCs) and `custom-npcs.json` (custom NPCs). */
 function allNpcChatheads(root) {
   const byId = new Map();
@@ -1346,6 +1601,36 @@ function allNpcChatheads(root) {
   return [...byId.values()].sort((left, right) => left.npcId - right.npcId);
 }
 
+/** Collects custom item texture effects from both `item-gameplay.json` (regular items) and `custom-items.json` (custom items). */
+function allItemTextureEffects(root) {
+  const byId = new Map();
+  try {
+    for (const entry of readItemGameplay(root)) {
+      const itemId = Number(entry?.id);
+      if (!Number.isInteger(itemId) || itemId < 0 || !Array.isArray(entry?.textureEffects) || entry.textureEffects.length === 0) continue;
+      try {
+        const effects = normalizeItemTextureEffects(entry.textureEffects, itemId);
+        if (effects.length > 0) byId.set(itemId, { itemId, effects });
+      } catch {
+        // Ignore malformed textureEffect rows rather than failing login sync.
+      }
+    }
+  } catch { /* ignore unreadable item-gameplay */ }
+  try {
+    for (const entry of readItems(root)) {
+      const itemId = Number(entry?.id);
+      if (!Number.isInteger(itemId) || itemId < 0 || !Array.isArray(entry?.textureEffects) || entry.textureEffects.length === 0) continue;
+      try {
+        const effects = normalizeItemTextureEffects(entry.textureEffects, itemId);
+        if (effects.length > 0) byId.set(itemId, { itemId, effects });
+      } catch {
+        // Ignore malformed textureEffect rows.
+      }
+    }
+  } catch { /* ignore unreadable custom-items */ }
+  return [...byId.values()].sort((left, right) => left.itemId - right.itemId);
+}
+
 module.exports = {
   CUSTOM_ITEMS_FILE,
   CUSTOM_NPCS_FILE,
@@ -1371,6 +1656,10 @@ module.exports = {
   applyNpcs,
   customNpcModels,
   applyNpcGameplay,
+  allNpcAppearances,
   allNpcChatheads,
+  allItemTextureEffects,
+  normalizeNpcAppearance,
+  normalizeItemTextureEffects,
   revisionOf,
 };

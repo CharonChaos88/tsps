@@ -139,6 +139,55 @@ function npcInfo(core, root, npcId, customNpcsById = null) {
   };
 }
 
+/** Collects visual model + animation metadata so the Drop Editor can showcase the NPC in 3D. */
+function npcPreviewMeta(core, root, npcId, customNpcsById = null) {
+  const customMap = customNpcsById ?? new Map(CustomFiles.readNpcs(root).map((row) => [Number(row.id), row]));
+  const customRow = customMap.get(npcId) ?? null;
+  const hasCache = core?.CacheDefinitions?.hasDefinition?.("npc", npcId) === true;
+  const cached = hasCache ? core.CacheDefinitions.getNpc(npcId) : null;
+  const baseCached = (!cached && Number.isInteger(customRow?.baseNpcId) && core?.CacheDefinitions?.hasDefinition?.("npc", customRow.baseNpcId))
+    ? core.CacheDefinitions.getNpc(customRow.baseNpcId)
+    : null;
+  const visual = customRow?.npcType ?? cached ?? baseCached ?? {};
+  const fallbackVisual = cached ?? baseCached ?? {};
+  const def = core?.NpcDefinition?.forId?.(npcId) ?? null;
+  const combatDoc = CustomFiles.readNpcCombatDefs(root);
+  const combatRow = combatDoc?.npcs?.[String(npcId)] ?? null;
+
+  const seq = (...candidates) => {
+    for (const candidate of candidates) {
+      const n = Number(candidate);
+      if (Number.isInteger(n) && n >= 0) return n;
+    }
+    return -1;
+  };
+  const intArray = (primary, fallback) => {
+    const src = Array.isArray(primary) ? primary : Array.isArray(fallback) ? fallback : [];
+    return src.map(Number).filter((n) => Number.isInteger(n) && n >= 0);
+  };
+
+  return {
+    modelIds: intArray(visual.modelIds, fallbackVisual.modelIds),
+    recolorFrom: intArray(visual.recolorFrom, fallbackVisual.recolorFrom),
+    recolorTo: intArray(visual.recolorTo, fallbackVisual.recolorTo),
+    retextureFrom: intArray(visual.retextureFrom, fallbackVisual.retextureFrom),
+    retextureTo: intArray(visual.retextureTo, fallbackVisual.retextureTo),
+    ambient: Number.isInteger(visual.ambient) ? visual.ambient : (Number.isInteger(fallbackVisual.ambient) ? fallbackVisual.ambient : 0),
+    contrast: Number.isInteger(visual.contrast) ? visual.contrast : (Number.isInteger(fallbackVisual.contrast) ? fallbackVisual.contrast : 0),
+    widthScale: Number.isInteger(visual.widthScale) ? visual.widthScale : (Number.isInteger(fallbackVisual.widthScale) ? fallbackVisual.widthScale : 128),
+    heightScale: Number.isInteger(visual.heightScale) ? visual.heightScale : (Number.isInteger(fallbackVisual.heightScale) ? fallbackVisual.heightScale : 128),
+    ...(customRow?.models && Object.keys(customRow.models).length > 0 ? { models: customRow.models } : {}),
+    animations: {
+      idle: seq(visual.idleSeqId, fallbackVisual.idleSeqId),
+      walk: seq(visual.walkSeqId, fallbackVisual.walkSeqId),
+      run: seq(visual.runSeqId, fallbackVisual.runSeqId),
+      attack: seq(customRow?.npcDef?.attackAnim, combatRow?.anims?.attack, def?.getAttackAnim?.()),
+      block: seq(customRow?.npcDef?.blockAnim, combatRow?.anims?.block, def?.getDefenceAnim?.()),
+      death: seq(customRow?.npcDef?.deathAnim, combatRow?.anims?.death, def?.getDeathAnim?.()),
+    },
+  };
+}
+
 /** Resolves effective table IDs for an NPC across dump + overrides + custom. */
 function effectiveTableIdsForNpc(dump, overrides, custom, npcId) {
   const key = String(npcId);
@@ -517,10 +566,12 @@ function getNpcDrops(core, root, npcId, requestedTableId = null) {
   const hasDefaultTable = Boolean(defaultTableIds.length > 0 || dump.tables[activeTableId]);
   const isCustomized = Boolean(custom.tables?.[activeTableId] || custom.npcs?.[String(id)] || custom.bossNpcs?.[String(id)]);
   const boss = Boolean(custom.bossNpcs?.[String(id)] || overrides.bossNpcs?.[String(id)] || isCacheBoss(core, id));
+  const preview = npcPreviewMeta(core, root, id, customNpcsById);
 
   return {
     revision: revisionOf(custom),
     npc: { ...info, boss },
+    preview,
     tableId: activeTableId,
     availableTables: availableTableIds.map((tid) => ({
       tableId: tid,

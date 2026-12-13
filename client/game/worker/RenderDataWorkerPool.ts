@@ -10,6 +10,8 @@ import { ObservablePromise } from "threads/dist/observable-promise";
 import { canUseSharedArrayBuffer, LoadedCache } from "../Caches";
 import { getWorkerPerformancePolicy } from "../performance/PerformancePolicy";
 import { CustomItemRegistry } from "../../custom/items/CustomItemRegistry";
+import { CustomItemTextureRegistry } from "../../custom/items/CustomItemTextureRegistry";
+import { CustomNpcAppearanceRegistry } from "../../custom/npcs/CustomNpcAppearanceRegistry";
 import { CustomModelRegistry } from "../../custom/items/CustomModelRegistry";
 import { getDefinitionArchives } from "../../custom/archives/ArchivedDefinitionStore";
 import { NpcGeometryData } from "../../render/loader/NpcGeometryData";
@@ -87,6 +89,8 @@ export class RenderDataWorkerPool {
             w.initCache(cache, npcInstances, getDefinitionArchives());
             return w.setCustomContent({ gamemodeId: "custom-items", datasets: [
                 { key: "customItems", rows: Array.from(CustomItemRegistry.getAll(), item => item.definition) },
+                { key: "customItemTextures", rows: CustomItemTextureRegistry.getAll() },
+                { key: "customNpcAppearances", rows: CustomNpcAppearanceRegistry.getAll() },
                 { key: "customModels", rows: CustomModelRegistry.getAll() },
                 { key: "customDefinitions", rows: getCustomDefinitions() },
                 { key: "customAnimations", rows: CustomAnimationRegistry.rows() },
@@ -237,11 +241,13 @@ export class RenderDataWorkerPool {
         this.npcPoseWorkers.set(descriptor, reservation);
         (descriptor.runningTasks ??= []).push(reservation.task);
         const generation = this.npcPoseGeneration;
-        const contentRevision = `${CustomModelRegistry.revision}:${CustomAnimationRegistry.revision}`;
+        const contentRevision = `${CustomModelRegistry.revision}:${CustomAnimationRegistry.revision}:${CustomItemTextureRegistry.revision}:${CustomNpcAppearanceRegistry.revision}`;
         if (this.npcPoseModelsRevision !== contentRevision) {
             this.npcPoseModelsRevision = contentRevision;
             const payload = { gamemodeId: "custom-items", datasets: [
                 { key: "customItems", rows: Array.from(CustomItemRegistry.getAll(), item => item.definition) },
+                { key: "customItemTextures", rows: CustomItemTextureRegistry.getAll() },
+                { key: "customNpcAppearances", rows: CustomNpcAppearanceRegistry.getAll() },
                 { key: "customModels", rows: CustomModelRegistry.getAll() },
                 { key: "customDefinitions", rows: getCustomDefinitions() },
                 { key: "customAnimations", rows: CustomAnimationRegistry.rows() },

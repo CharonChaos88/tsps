@@ -1,5 +1,7 @@
 import { getCustomDefinitionKey } from "../../../custom/definitions/CustomDefinitionStore";
-import { connectEditorCustomContent } from "./EditorCustomContent";
+import { CustomItemRegistry } from "../../../custom/items/CustomItemRegistry";
+import { CustomNpcAppearanceRegistry } from "../../../custom/npcs/CustomNpcAppearanceRegistry";
+import { connectEditorCustomContent, loadServerEditorCustomContent } from "./EditorCustomContent";
 import { OBJECT_SPAWNS_MESSAGE, OBJECT_SPAWNS_REQUEST_MESSAGE, parseObjectSpawns, type ObjectSpawn, type ObjectSpawnsMessage } from "./hostProtocol/objectSpawnsMessage";
 import { catalog as buildingCatalog } from "./generation/buildings/MapPlans";
 import { createLocalLandscapeData } from "./generation/landscapes/LocalLandscape";
@@ -217,7 +219,7 @@ async function buildNameIndex(loader: NamedTypeLoader): Promise<NameIndex> {
 }
 
 function getNameIndex(kind: EditModeSearchKind, loader: NamedTypeLoader): Promise<NameIndex> {
-    const key = getCustomDefinitionKey();
+    const key = `${getCustomDefinitionKey()}:${CustomItemRegistry.revision}`;
     if (key !== indexKey) {
         indexes.clear();
         indexPromises.clear();
@@ -301,11 +303,19 @@ function describeDefinition(
     const loader = kind === "npc" ? client.npcTypeLoader : kind === "item" ? client.objTypeLoader : client.locTypeLoader;
     const definition = loader?.load(id) as unknown as Record<string, unknown> | undefined;
     if (!definition) return undefined;
+    const fields: [string, string][] = DEFINITION_FIELDS[kind].map((field) => [field, displayValue(definition[field])]);
+    if (kind === "npc") {
+        const appearance = CustomNpcAppearanceRegistry.get(id);
+        if (appearance) {
+            const equipCount = Object.keys(appearance.equipment ?? {}).length;
+            fields.unshift(["playerAppearance", `${appearance.gender} (${equipCount} equipped)`]);
+        }
+    }
     return {
         id,
         kind,
         name: String(definition.name || "Unnamed"),
-        fields: DEFINITION_FIELDS[kind].map((field) => [field, displayValue(definition[field])]),
+        fields,
     };
 }
 
@@ -473,9 +483,17 @@ function filterIndex(index: NameIndex, query: string): EditModeSearchResult[] {
         return [...exact, ...partial].slice(0, SEARCH_RESULT_LIMIT);
     }
 
-    return index
-        .filter((entry) => entry.name.toLowerCase().includes(trimmed))
-        .slice(0, SEARCH_RESULT_LIMIT);
+    const matches = index.filter((entry) => entry.name.toLowerCase().includes(trimmed));
+    matches.sort((left, right) => {
+        const leftCustom = left.id >= 50000 ? 0 : 1;
+        const rightCustom = right.id >= 50000 ? 0 : 1;
+        if (leftCustom !== rightCustom) return leftCustom - rightCustom;
+        const leftExact = left.name.toLowerCase() === trimmed ? 0 : 1;
+        const rightExact = right.name.toLowerCase() === trimmed ? 0 : 1;
+        if (leftExact !== rightExact) return leftExact - rightExact;
+        return left.id - right.id;
+    });
+    return matches.slice(0, SEARCH_RESULT_LIMIT);
 }
 
 export async function searchEditorCache(kind: EditModeSearchKind, loader: NamedTypeLoader, query: string): Promise<EditModeSearchResult[]> {
@@ -2838,13 +2856,53 @@ export function installEditMode(client: OsrsClient): EditModePlugin {
     // The welcome screen's "Edit Mode" button is the way in, and Ctrl+E arms
     // it while logged in.
     plugin.setConfig({ enabled: true });
+    const refreshAfterCustomContent = () => {
+        const { query, kind } = plugin.getState().search;
+        plugin.searchCache(query, kind);
+        if (previewNpc) {
+            despawnEditorNpc(client, EDITOR_NPC_PREVIEW_SERVER_ID);
+            previewNpc = false;
+            previewNpcType = -1;
+            previewNpcRotation = -1;
+        }
+        const hostRenderer = terrainHost(client);
+        const visibleCount = hostRenderer?.mapManager.visibleMapCount ?? 0;
+        for (let i = 0; i < visibleCount; i++) {
+            const map = hostRenderer!.mapManager.visibleMaps[i];
+            if (map) plugin.reapplyNpcsForMap(map.mapX, map.mapY);
+        }
+        if (gameNpcSpawns?.length) {
+            const customSpawnRegions = new Set<number>();
+            for (const spawn of gameNpcSpawns) {
+                if (spawn.id >= 50000) customSpawnRegions.add(regionIdForTile(spawn.tileX, spawn.tileY));
+            }
+            for (const regionId of customSpawnRegions) {
+                const entries = loadedNpcSpawnRegions.get(regionId);
+                if (!entries) continue;
+                for (const entry of entries) {
+                    if (!entry.hidden) despawnEditorNpc(client, entry.serverId);
+                }
+                loadedNpcSpawnRegions.delete(regionId);
+            }
+            if (customSpawnRegions.size > 0) syncNpcSpawnRegions();
+        }
+    };
+    let activeCustomContentSync: Promise<void> | undefined;
+    const syncServerCustomContent = (): Promise<void> =>
+        activeCustomContentSync ??= loadServerEditorCustomContent(client)
+            .then((changed) => {
+                if (changed) refreshAfterCustomContent();
+            })
+            .catch((error) => {
+                console.warn("[edit-mode] could not load server custom content", error);
+            })
+            .finally(() => {
+                activeCustomContentSync = undefined;
+            });
     const host = browserHostWindow();
     if (isBrowserHostClient() && host) {
         const hostOrigin = browserHostOrigin();
-        connectEditorCustomContent(client, host, hostOrigin, () => {
-            const { query, kind } = plugin.getState().search;
-            plugin.searchCache(query, kind);
-        });
+        connectEditorCustomContent(client, host, hostOrigin, refreshAfterCustomContent);
         window.addEventListener("message", (event: MessageEvent) => {
             if (event.origin !== hostOrigin || event.source !== host) return;
             const message = event.data as RegionPackMessage | NpcSpawnMessage | ObjectSpawnsMessage | undefined;
@@ -2935,6 +2993,7 @@ export function installEditMode(client: OsrsClient): EditModePlugin {
             teardownEditorUi = mountEditorUi(plugin);
             client.editorLaunching = false;
             document.body.classList.remove("map-editor-launching");
+            if (!(isBrowserHostClient() && host)) void syncServerCustomContent();
         } else if (!active && teardownEditorUi) {
             teardownEditorUi();
             teardownEditorUi = undefined;
@@ -2942,6 +3001,12 @@ export function installEditMode(client: OsrsClient): EditModePlugin {
     };
     plugin.subscribe(syncEditorUi);
     syncEditorUi();
+    if (!(isBrowserHostClient() && host)) {
+        void syncServerCustomContent();
+        window.addEventListener("focus", () => {
+            if (teardownEditorUi) void syncServerCustomContent();
+        });
+    }
 
     // ?edit=1 opens the client straight in the editor instead of changing the
     // normal welcome-screen button.

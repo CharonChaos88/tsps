@@ -434,4 +434,4 @@ function save(core, root, payload) {
   return snapshot(root);
 }
 
-module.exports = { DOCUMENT, OVERLAY_ID_START, documentPath, read, write, snapshot, check, audit, apply, applyGameplay, upsert, removeRow, save, revision };
+module.exports = { DOCUMENT, SOURCE, OVERLAY_ID_START, documentPath, read, write, snapshot, check, audit, apply, applyGameplay, upsert, removeRow, save, revision };

@@ -7,6 +7,7 @@ import {
     PLAYER_BODY_RECOLOR_TO_1,
     PLAYER_BODY_RECOLOR_TO_2,
 } from "../rs/config/player/PlayerDesignColors";
+import { CustomItemTextureRegistry } from "../custom/items/CustomItemTextureRegistry";
 import { Model } from "../rs/model/Model";
 import { ModelData } from "../rs/model/ModelData";
 import type { ModelLoader } from "../rs/model/ModelLoader";
@@ -99,6 +100,9 @@ export class PlayerChatheadFactory {
                 if (!(typeof mid === "number" && mid >= 0)) continue;
                 const md = this.modelLoader.getModel(mid);
                 if (!md) continue;
+                const hasTexFx = typeof item?.id === "number" && CustomItemTextureRegistry.has(item.id);
+                const origColors = hasTexFx ? new Uint16Array(md.faceColors) : undefined;
+                const origTextures = hasTexFx ? (md.faceTextures ? new Int16Array(md.faceTextures) : null) : undefined;
                 if (item?.recolorFrom) {
                     for (let r = 0; r < item.recolorFrom.length; r++) {
                         md.recolor(item.recolorFrom[r], item.recolorTo?.[r]);
@@ -108,6 +112,9 @@ export class PlayerChatheadFactory {
                     for (let r = 0; r < item.retextureFrom.length; r++) {
                         md.retexture(item.retextureFrom[r], item.retextureTo?.[r]);
                     }
+                }
+                if (hasTexFx) {
+                    CustomItemTextureRegistry.applyToModelData(item.id, md, origColors, origTextures);
                 }
                 parts.push(md);
                 preloaded.add(mid | 0);

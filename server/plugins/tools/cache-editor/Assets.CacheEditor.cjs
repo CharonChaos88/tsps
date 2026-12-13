@@ -232,6 +232,98 @@ function addModel(root, { name, data, library, replace }) {
     }, replace);
 }
 
+function sanitizeModelFolderName(raw) {
+    return String(raw ?? "")
+        .trim()
+        .toLowerCase()
+        .replace(/\.dat$/i, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 64);
+}
+
+function validateModelBuffer(bytes, label, idForBudget = 1000000) {
+    const entry = ASSET_KINDS.model;
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw error(`${label} is empty`);
+    if (bytes.length > entry.maxBytes) throw error(`${label} is ${bytes.length} bytes; the cap is ${entry.maxBytes}`);
+    if (entry.magic && !isCacheModel(bytes)) throw error(`${label} is not a cache model: invalid legacy section directory or version trailer`);
+    const body = { gamemodeId: "server", datasets: [{ key: "customModels", rows: [{ id: idForBudget, data: bytes.toString("base64") }] }] };
+    if (deflateSync(Buffer.from(JSON.stringify(body))).length + 8 > 65535) {
+        throw error(`${label} exceeds the client transport budget; use a smaller model`, 413);
+    }
+}
+
+/**
+ * Stores a paired custom item model upload containing BOTH `drop.dat` and `equip.dat`.
+ * Writes them under `server/data/models/<folder>/` (so the Asset Library and `custom-items.json`
+ * can reference them cleanly) and registers both as content-addressed model assets (`1000000+`).
+ */
+function addItemModelPair(root, { name, dropData, equipData, overwrite = false }) {
+    if (typeof dropData !== "string" || dropData.trim().length === 0) {
+        throw error("Both drop.dat and equip.dat are required: missing drop.dat");
+    }
+    if (typeof equipData !== "string" || equipData.trim().length === 0) {
+        throw error("Both drop.dat and equip.dat are required: missing equip.dat");
+    }
+    const folder = sanitizeModelFolderName(name);
+    if (!folder || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(folder)) {
+        throw error("Model set name must use letters, digits, or dashes (e.g. infernal-sword)");
+    }
+    const dropBytes = Buffer.from(dropData, "base64");
+    const equipBytes = Buffer.from(equipData, "base64");
+    validateModelBuffer(dropBytes, "drop.dat");
+    validateModelBuffer(equipBytes, "equip.dat");
+
+    const base = libraryRoot(root);
+    fs.mkdirSync(base, { recursive: true });
+    const realBase = fs.realpathSync(base);
+    const directory = path.resolve(realBase, folder);
+    if (!directory.startsWith(`${realBase}${path.sep}`)) {
+        throw error(`data/models/${folder} is outside data/models`);
+    }
+    const dropFile = path.join(directory, "drop.dat");
+    const equipFile = path.join(directory, "equip.dat");
+    const dirExisted = fs.existsSync(directory);
+    if ((fs.existsSync(dropFile) || fs.existsSync(equipFile)) && !overwrite) {
+        throw Object.assign(error(`data/models/${folder} already exists`, 409), { code: "EXISTS" });
+    }
+
+    const previousDocument = Document.read(root);
+    const previousDrop = fs.existsSync(dropFile) ? fs.readFileSync(dropFile) : null;
+    const previousEquip = fs.existsSync(equipFile) ? fs.readFileSync(equipFile) : null;
+    try {
+        fs.mkdirSync(directory, { recursive: true });
+        fs.writeFileSync(dropFile, dropBytes);
+        fs.writeFileSync(equipFile, equipBytes);
+        const dropResult = addModel(root, { name: `${folder}/drop.dat`, data: dropBytes.toString("base64") });
+        const equipResult = addModel(root, { name: `${folder}/equip.dat`, data: equipBytes.toString("base64") });
+        return {
+            folder,
+            dropPath: `${folder}/drop.dat`,
+            equipPath: `${folder}/equip.dat`,
+            dropAsset: dropResult.asset,
+            equipAsset: equipResult.asset,
+            dropReused: Boolean(dropResult.reused),
+            equipReused: Boolean(equipResult.reused),
+            revision: equipResult.revision,
+        };
+    } catch (failure) {
+        Document.write(root, previousDocument);
+        try {
+            if (previousDrop !== null) fs.writeFileSync(dropFile, previousDrop);
+            else if (fs.existsSync(dropFile)) fs.unlinkSync(dropFile);
+            if (previousEquip !== null) fs.writeFileSync(equipFile, previousEquip);
+            else if (fs.existsSync(equipFile)) fs.unlinkSync(equipFile);
+            if (!dirExisted && fs.existsSync(directory) && fs.readdirSync(directory).length === 0) {
+                fs.rmdirSync(directory);
+            }
+        } catch {
+            // Best-effort cleanup after rollback.
+        }
+        throw failure;
+    }
+}
+
 /** Decode before storing or sending pixels; bound allocations from the PNG header first. */
 function decodeSprite(bytes) {
     if (!Buffer.isBuffer(bytes) || bytes.length < 33 || bytes.length > ASSET_KINDS.sprite.maxBytes
@@ -637,6 +729,6 @@ function assetModelBytes(root, id) {
 }
 
 module.exports = {
-    isCacheModel, ASSET_KINDS, FOLDER_KINDS, kindOf, assetRoot, assetsPath, libraryRoot, assetsOf, addAsset, renameAsset, readAsset,
+    isCacheModel, ASSET_KINDS, FOLDER_KINDS, kindOf, assetRoot, assetsPath, libraryRoot, assetsOf, addAsset, addItemModelPair, renameAsset, readAsset,
     customModels, assetNames, library, libraryModelBytes, assetModelBytes, exportAsset, folderHash, decodeSprite, sprite, crownFrame, customModIcons,
 };

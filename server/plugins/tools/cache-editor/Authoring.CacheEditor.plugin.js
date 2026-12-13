@@ -100,6 +100,12 @@ function createAuthoring(core, root, api = null) {
         if (kind !== "model") throw Object.assign(new Error("Only model bytes can be read here"), { status: 400 });
         return send(Assets.assetModelBytes(root, Number(query.get("id"))));
       }
+      // Paired custom item model upload requiring both drop.dat and equip.dat.
+      if (route === "/assets/item-model-pair") {
+        if (request.method !== "POST") return notAllowed();
+        const payload = await bodyOf(request, UPLOAD_LIMIT);
+        return send(Assets.addItemModelPair(root, payload));
+      }
       // An asset written back to data/models/<folder>/ for Blender.
       if (route === "/assets/export") {
         if (request.method !== "POST") return notAllowed();
@@ -138,7 +144,11 @@ function createAuthoring(core, root, api = null) {
         if (request.method !== "POST") return notAllowed();
         const payload = await bodyOf(request, 1024 * 1024);
         const result = CustomFiles.saveRegularItemGameplay(core, root, payload);
-        api?.emitCustomEvent?.("cache-editor:item-gameplay-saved", { id: result.saved.id, effects: result.saved.effects ?? [] });
+        api?.emitCustomEvent?.("cache-editor:item-gameplay-saved", {
+          id: result.saved.id,
+          effects: result.saved.effects ?? [],
+          specialAttack: result.saved.specialAttack ?? null,
+        });
         return send(result);
       }
       // Strictly adds to or overwrites server/data/definitions/custom-npcs.json (never touches the OSRS cache).

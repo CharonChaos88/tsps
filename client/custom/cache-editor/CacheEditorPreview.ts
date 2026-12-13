@@ -4,21 +4,42 @@ import { NpcModelLoader } from "../../rs/config/npctype/NpcModelLoader";
 import { ObjModelLoader } from "../../rs/config/objtype/ObjModelLoader";
 import { LocModelType } from "../../rs/config/loctype/LocModelType";
 import { PlayerAppearance } from "../../rs/config/player/PlayerAppearance";
+import { PlayerModelLoader } from "../../rs/config/player/PlayerModelLoader";
 import {
     PLAYER_BODY_RECOLOR_FROM_1,
     PLAYER_BODY_RECOLOR_FROM_2,
     PLAYER_BODY_RECOLOR_TO_1,
     PLAYER_BODY_RECOLOR_TO_2,
 } from "../../rs/config/player/PlayerDesignColors";
+import { PlayerChatheadFactory } from "../../render/PlayerChatheadFactory";
 import { Model } from "../../rs/model/Model";
 import { ModelData } from "../../rs/model/ModelData";
 import type { ModelLoader } from "../../rs/model/ModelLoader";
+import type { TextureLoader } from "../../rs/texture/TextureLoader";
+import { getPaletteBrightness } from "../../rs/util/ColorUtil";
 import { Model2DRenderer } from "../../ui/model/Model2DRenderer";
+import { CustomItemTextureRegistry } from "../items/CustomItemTextureRegistry";
+import { GearTextureLoader } from "../items/GearTextureLoader";
+import { GearVisualRegistry, isGearTextureId } from "../items/GearVisualRegistry";
+import {
+    type ItemTextureEffect,
+    applyItemTextureEffectsToModelData,
+    isAnimatedTextureEffect,
+    isNativeCacheTextureEffect,
+    itemTextureEffectDynamicKey,
+    renderItemTextureEffectPixels,
+} from "../items/ItemTextureEffects";
+import {
+    type CustomNpcAppearanceConfig,
+    buildPlayerAppearanceFromConfig,
+} from "../npcs/CustomNpcAppearance";
 import {
     type CustomNpcChatheadConfig,
     buildCustomNpcChatheadModel,
 } from "../npcs/CustomNpcChathead";
 import type { CacheDefinition } from "./CacheEditorModel";
+
+const PREVIEW_TEXTURE_START = 31000;
 
 /**
  * Previews for the cache editor, drawn with the client's own software model renderer.
@@ -57,18 +78,26 @@ export type PreviewSpec = {
     zan2d?: number;
     offsetX2d?: number;
     offsetY2d?: number;
+    /** Render with exact OSRS inventory-icon camera projection so zoom2d/xan2d/yan2d/zan2d/offsetX2d/offsetY2d match in-game 1:1. */
+    exactCamera?: boolean;
     ambient?: number;
     contrast?: number;
     /** When true, build directly from modelIds + live overrides (drafts, makers, unloaded custom models). */
     direct?: boolean;
     /** When set, compose the item's worn models onto a default male/female player base model with animations. */
     playerBase?: PlayerBaseModelSpec;
+    /** When set, compose a player-geared NPC using PlayerModelLoader (or PlayerChatheadFactory when npcAppearanceChathead is true). */
+    npcAppearance?: CustomNpcAppearanceConfig;
+    /** When true alongside npcAppearance, render the player-style dialogue chathead instead of the full body. */
+    npcAppearanceChathead?: boolean;
     /** When set, crop/center/frame the NPC models into a custom dialogue chathead preview. */
     chathead?: CustomNpcChatheadConfig;
     recolorFrom?: number[];
     recolorTo?: number[];
     retextureFrom?: number[];
     retextureTo?: number[];
+    /** Per-color-slot and per-texture-slot custom texture effects. */
+    textureEffects?: ItemTextureEffect[];
     resizeX?: number;
     resizeY?: number;
     resizeZ?: number;
@@ -134,6 +163,24 @@ export function scanModelColors(modelLoader: ModelLoader | undefined, modelIds: 
         unavailableModelIds,
         waiting: unavailableModelIds.length > 0 && missesAfter > missesBefore,
     };
+}
+
+/** Distinct original native face texture IDs (>= 0) from cache or unloaded custom models. */
+export function scanModelTextures(modelLoader: ModelLoader | undefined, modelIds: readonly number[], extraModels?: ExtraModelBytes): number[] {
+    const textures = new Set<number>();
+    if (!modelLoader && (!extraModels || extraModels.size === 0)) return [];
+    for (const id of new Set(modelIds)) {
+        try {
+            const model = resolveModelData(modelLoader, id, extraModels);
+            if (!model?.faceTextures) continue;
+            for (let face = 0; face < model.faceCount; face++) {
+                if (model.faceTextures[face] >= 0) textures.add(model.faceTextures[face]);
+            }
+        } catch {
+            // Unavailable models are already reported by scanModelColors.
+        }
+    }
+    return [...textures].sort((left, right) => left - right);
 }
 
 export type ModelRecolorPair = { from: number; to: number; isModelColor: boolean };
@@ -292,6 +339,8 @@ export type PreviewRequest = {
     pitch?: number;
     /** Wheel zoom, multiplied into the auto-fit scale. */
     zoom?: number;
+    /** Animation clock in milliseconds for animated cache and custom textures (e.g. Fire cape). */
+    textureTimeMs?: number;
 };
 
 const SHAPE_LABELS: Partial<Record<LocModelType, string>> = {
@@ -356,6 +405,8 @@ export type PreviewRenderer = {
     draw(canvas: HTMLCanvasElement, request: PreviewRequest, size?: number): string | null;
     /** The placement shapes this loc actually carries models for, so the picker offers only those. */
     locShapes(id: number): LocShapeOption[];
+    /** True when the most recently drawn model uses any scrolling or dynamic animated texture. */
+    hasAnimatedTextures(): boolean;
 };
 
 /**
@@ -371,6 +422,72 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
         client.seqFrameLoader,
         client.skeletalSeqLoader,
     );
+    const baseTextureLoader: TextureLoader | undefined =
+        client.textureLoader instanceof GearTextureLoader ? client.textureLoader.base : client.textureLoader;
+    const previewTextureLoader: TextureLoader = client.textureLoader
+        ? new Proxy(client.textureLoader, {
+            get(target, prop, receiver) {
+                if (prop === "isSd") {
+                    return (id: number) => (id >= PREVIEW_TEXTURE_START ? true : target.isSd(id));
+                }
+                if (prop === "getMaterial") {
+                    return (id: number) => (id >= PREVIEW_TEXTURE_START
+                        ? { animU: 0, animV: 0, alphaCutOff: 0.01, frameCount: 1, animSpeed: 0 }
+                        : target.getMaterial(id));
+                }
+                const value = Reflect.get(target, prop, receiver);
+                return typeof value === "function" ? value.bind(target) : value;
+            },
+        })
+        : client.textureLoader;
+
+    function buildDynamicEffectPlan(effects: readonly ItemTextureEffect[] | undefined) {
+        const dynamicEffects = new Map<number, ItemTextureEffect>();
+        const keyToId = new Map<string, number>();
+        let nextId = PREVIEW_TEXTURE_START;
+        const resolveId = (effect: ItemTextureEffect): number | undefined => {
+            if (isNativeCacheTextureEffect(effect)) return effect.textureId;
+            const key = itemTextureEffectDynamicKey(effect);
+            let id = keyToId.get(key);
+            if (id === undefined) {
+                id = nextId++;
+                keyToId.set(key, id);
+                dynamicEffects.set(id, effect);
+            }
+            return id;
+        };
+        if (effects?.length) {
+            for (const effect of effects) resolveId(effect);
+        }
+        return { dynamicEffects, resolveId };
+    }
+
+    function detectAnimatedTextures(
+        model: Model | null,
+        effects: readonly ItemTextureEffect[] | undefined,
+    ): boolean {
+        if (effects?.some((effect) => isAnimatedTextureEffect(effect, baseTextureLoader))) {
+            return true;
+        }
+        const faceTextures = model?.faceTextures;
+        if (!faceTextures) return false;
+        const seen = new Set<number>();
+        for (let i = 0; i < faceTextures.length; i++) {
+            const tid = faceTextures[i];
+            if (tid < 0 || seen.has(tid)) continue;
+            seen.add(tid);
+            if (isGearTextureId(tid)) return true;
+            try {
+                const mat = baseTextureLoader?.getMaterial?.(tid);
+                if (mat && (mat.animU !== 0 || mat.animV !== 0 || (mat.frameCount ?? 1) > 1)) {
+                    return true;
+                }
+            } catch {
+                // Ignore missing material definitions.
+            }
+        }
+        return false;
+    }
 
     function merge(modelIds: readonly number[], extraModels?: ExtraModelBytes): Model | null {
         const parts: Model[] = [];
@@ -409,6 +526,10 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
             return { model: null, error: missingId !== null ? `Model ${missingId} is not available in the cache or custom assets` : "No models selected to preview" };
         }
         const merged = parts.length === 1 ? parts[0] : ModelData.merge(parts, parts.length);
+        const origColors = spec.textureEffects?.length ? new Uint16Array(merged.faceColors) : undefined;
+        const origTextures = spec.textureEffects?.length
+            ? (merged.faceTextures ? new Int16Array(merged.faceTextures) : null)
+            : undefined;
         const rx = spec.resizeX ?? 128;
         const ry = spec.resizeY ?? 128;
         const rz = spec.resizeZ ?? 128;
@@ -423,12 +544,16 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
             const count = Math.min(spec.retextureFrom.length, spec.retextureTo.length);
             for (let i = 0; i < count; i++) merged.retexture(spec.retextureFrom[i], spec.retextureTo[i]);
         }
+        if (spec.textureEffects?.length) {
+            const { resolveId } = buildDynamicEffectPlan(spec.textureEffects);
+            applyItemTextureEffectsToModelData(merged, spec.textureEffects, resolveId, origColors, origTextures);
+        }
         let lit: Model;
         if (typeof merged.light === "function") {
             if (kind === "npc") {
-                lit = merged.light(client.textureLoader, (spec.ambient ?? 0) + 64, (spec.contrast ?? 0) * 5 + 850, -30, -50, -30);
+                lit = merged.light(previewTextureLoader, (spec.ambient ?? 0) + 64, (spec.contrast ?? 0) * 5 + 850, -30, -50, -30);
             } else {
-                lit = merged.light(client.textureLoader, (spec.ambient ?? 0) + 64, (spec.contrast ?? 0) + 768, -50, -10, -50);
+                lit = merged.light(previewTextureLoader, (spec.ambient ?? 0) + 64, (spec.contrast ?? 0) + 768, -50, -10, -50);
             }
         } else {
             lit = merged as unknown as Model;
@@ -502,6 +627,10 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
                     if (missingItemId === null) missingItemId = id;
                     continue;
                 }
+                const origColors = spec.textureEffects?.length ? new Uint16Array(md.faceColors) : undefined;
+                const origTextures = spec.textureEffects?.length
+                    ? (md.faceTextures ? new Int16Array(md.faceTextures) : null)
+                    : undefined;
                 const rx = spec.resizeX ?? 128;
                 const ry = spec.resizeY ?? 128;
                 const rz = spec.resizeZ ?? 128;
@@ -515,6 +644,10 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
                 if (spec.retextureFrom && spec.retextureTo && typeof md.retexture === "function") {
                     const count = Math.min(spec.retextureFrom.length, spec.retextureTo.length);
                     for (let i = 0; i < count; i++) md.retexture(spec.retextureFrom[i], spec.retextureTo[i]);
+                }
+                if (spec.textureEffects?.length) {
+                    const { resolveId } = buildDynamicEffectPlan(spec.textureEffects);
+                    applyItemTextureEffectsToModelData(md, spec.textureEffects, resolveId, origColors, origTextures);
                 }
                 const ox = base.wearOffsetX ?? 0;
                 const oy = base.wearOffsetY ?? 0;
@@ -562,7 +695,7 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
             }
         }
         const lit = typeof merged.light === "function"
-            ? merged.light(client.textureLoader, (spec.ambient ?? 0) + 74, (spec.contrast ?? 0) * 5 + 850, -30, -50, -30)
+            ? merged.light(previewTextureLoader, (spec.ambient ?? 0) + 74, (spec.contrast ?? 0) * 5 + 850, -30, -50, -30)
             : merged as unknown as Model;
         // Assign explicit per-face depth layers (matching PlayerModelLoader) so Model2DRenderer
         // runs with Z-buffering + opaque-before-translucent sorting and body faces never paint over weapons.
@@ -647,6 +780,51 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
         }
     }
 
+    let npcPlayerModelLoader: PlayerModelLoader | null = null;
+    let npcPlayerChatheadFactory: PlayerChatheadFactory | null = null;
+
+    function buildNpcPlayerAppearance(spec: PreviewSpec): { model: Model | null; error?: string } {
+        const cfg = spec.npcAppearance;
+        if (!cfg) return { model: null, error: "No player appearance configured" };
+        if (!client.idkTypeLoader || !client.objTypeLoader || !client.modelLoader) {
+            return { model: null, error: "Waiting for player kit and item loaders…" };
+        }
+        const missesBefore = client.modelLoader.missCount ?? 0;
+        const appearance = buildPlayerAppearanceFromConfig(cfg, client.idkTypeLoader);
+        let built: Model | undefined;
+        if (spec.npcAppearanceChathead) {
+            npcPlayerChatheadFactory ??= new PlayerChatheadFactory(
+                client.modelLoader,
+                previewTextureLoader,
+                client.idkTypeLoader,
+                client.objTypeLoader,
+            );
+            built = npcPlayerChatheadFactory.get(appearance);
+        } else {
+            npcPlayerModelLoader ??= new PlayerModelLoader(
+                client.idkTypeLoader,
+                client.objTypeLoader,
+                client.modelLoader,
+                previewTextureLoader,
+            );
+            built = npcPlayerModelLoader.buildStaticModelFromEquipment(appearance, appearance.equip);
+        }
+        if (!built) {
+            if ((client.modelLoader.missCount ?? 0) > missesBefore) {
+                return { model: null, error: "Loading player gear models…" };
+            }
+            return { model: null, error: "Could not compose player gear model" };
+        }
+        const widthScale = spec.widthScale ?? 128;
+        const heightScale = spec.heightScale ?? 128;
+        if (!spec.npcAppearanceChathead && (widthScale !== 128 || heightScale !== 128) && typeof built.scale === "function") {
+            const scaled = Model.copyAnimated(built, true, true);
+            scaled.scale(widthScale, heightScale, widthScale);
+            built = scaled;
+        }
+        return { model: built };
+    }
+
     function buildCustomChathead(spec: PreviewSpec, extraModels?: ExtraModelBytes): { model: Model | null; error?: string } {
         const cfg = spec.chathead;
         if (!cfg) return buildDirect("npc", spec, extraModels);
@@ -695,6 +873,15 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
     }
 
     let framing: { key: string; x: number; y: number; extent: number } | null = null;
+    let builtCache: {
+        key: string;
+        model: Model;
+        referenceModel: Model | null;
+        animatedByBuilder: boolean;
+        dynamicEffects: Map<number, ItemTextureEffect>;
+        hasAnimatedTextures: boolean;
+    } | null = null;
+    let lastHasAnimatedTextures = false;
 
     return {
         locShapes(id) {
@@ -702,14 +889,20 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
             const types: LocModelType[] = type?.types?.length ? [...type.types] : [LocModelType.NORMAL];
             return types.map((entry) => ({ type: entry, label: shapeLabel(entry) }));
         },
-        draw(canvas, { kind, id, spec, extraModels, shape = LocModelType.NORMAL, rotation = 0, yaw = 0, pitch = 0, zoom = 1 }, size = 320) {
+        hasAnimatedTextures() {
+            return lastHasAnimatedTextures;
+        },
+        draw(canvas, { kind, id, spec, extraModels, shape = LocModelType.NORMAL, rotation = 0, yaw = 0, pitch = 0, zoom = 1, textureTimeMs = 0 }, size = 320) {
             if (!client.objTypeLoader || !client.modelLoader) return "Waiting for the cache to load…";
             const context = canvas.getContext("2d");
             if (!context) return "This browser cannot draw a 2D canvas";
             canvas.width = size;
             canvas.height = size;
             context.clearRect(0, 0, size, size);
-            if (!spec) return "This definition has no models to draw";
+            if (!spec) {
+                lastHasAnimatedTextures = false;
+                return "This definition has no models to draw";
+            }
             // 2048 angle units per turn, the same units a definition stores.
             const turn = 2048 / 360;
             const orbitYaw = Math.round(yaw * turn) & 2047;
@@ -729,7 +922,13 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
                         wearOffsetZ: undefined,
                     },
                 }
-                : spec.chathead
+                : spec.npcAppearance
+                    ? {
+                        ...spec,
+                        sequenceId: undefined,
+                        sequenceFrame: undefined,
+                    }
+                    : spec.chathead
                     ? {
                         ...spec,
                         sequenceId: undefined,
@@ -752,9 +951,18 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
                 extra: extraModels ? [...extraModels.keys()] : undefined,
                 shape,
                 rotation,
-                yaw: spec.playerBase || spec.chathead ? 0 : yaw,
+                yaw: spec.playerBase || spec.npcAppearance || spec.chathead ? 0 : yaw,
                 pitch: spec.chathead ? 0 : pitch,
                 size,
+            });
+            const modelCacheKey = JSON.stringify({
+                kind,
+                id,
+                spec,
+                extra: extraModels ? [...extraModels.entries()].map(([k, v]) => [k, v.length]) : undefined,
+                shape,
+                rotation,
+                texRev: CustomItemTextureRegistry.revision,
             });
             // Each kind has its own builder in the client, and each differs: a loc's geometry depends
             // on the shape it is placed as, an npc's on its stance animations and transforms, an item's
@@ -762,96 +970,141 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
             let model: Model | null = null;
             let referenceModel: Model | null = null;
             let animatedByBuilder = false;
-            if (spec.playerBase) {
-                const built = buildPlayerWithItem(spec, extraModels);
-                if (!built.model) return built.error ?? "No player model available to draw";
-                referenceModel = built.model;
-                const frameIndex = spec.sequenceFrame ?? 0;
-                const playerFrames = sequenceFrameCount(client, spec.sequenceId);
-                let animated = spec.sequenceId !== undefined && spec.sequenceId >= 0
-                    ? renderer.animateModel(built.model, spec.sequenceId, playerFrames > 0 ? frameIndex % playerFrames : 0)
-                    : built.model;
-                if (spec.playerBase.spotAnimId !== undefined && spec.playerBase.spotAnimId >= 0) {
-                    const spot = buildSpotAnimOverlay(
-                        spec.playerBase.spotAnimId,
-                        frameIndex,
-                        spec.playerBase.spotAnimHeight ?? 0,
-                        extraModels,
-                    );
-                    if (spot) {
-                        const playerLayers = animated.faceRenderLayers;
-                        const playerFaceCount = animated.faceCount;
-                        const spotFaceCount = spot.faceCount;
-                        animated = Model.merge([animated, spot], 2);
-                        if (playerLayers) {
-                            const mergedLayers = new Uint8Array(playerFaceCount + spotFaceCount);
-                            mergedLayers.set(playerLayers.subarray(0, playerFaceCount), 0);
-                            mergedLayers.fill(7, playerFaceCount);
-                            animated.faceRenderLayers = mergedLayers;
+            let dynamicEffects: Map<number, ItemTextureEffect>;
+            if (builtCache && builtCache.key === modelCacheKey) {
+                model = builtCache.model;
+                referenceModel = builtCache.referenceModel;
+                animatedByBuilder = builtCache.animatedByBuilder;
+                dynamicEffects = builtCache.dynamicEffects;
+                lastHasAnimatedTextures = builtCache.hasAnimatedTextures;
+            } else {
+                dynamicEffects = buildDynamicEffectPlan(spec.textureEffects).dynamicEffects;
+                if (spec.playerBase) {
+                    const built = buildPlayerWithItem(spec, extraModels);
+                    if (!built.model) return built.error ?? "No player model available to draw";
+                    referenceModel = built.model;
+                    const frameIndex = spec.sequenceFrame ?? 0;
+                    const playerFrames = sequenceFrameCount(client, spec.sequenceId);
+                    let animated = spec.sequenceId !== undefined && spec.sequenceId >= 0
+                        ? renderer.animateModel(built.model, spec.sequenceId, playerFrames > 0 ? frameIndex % playerFrames : 0)
+                        : built.model;
+                    if (spec.playerBase.spotAnimId !== undefined && spec.playerBase.spotAnimId >= 0) {
+                        const spot = buildSpotAnimOverlay(
+                            spec.playerBase.spotAnimId,
+                            frameIndex,
+                            spec.playerBase.spotAnimHeight ?? 0,
+                            extraModels,
+                        );
+                        if (spot) {
+                            const playerLayers = animated.faceRenderLayers;
+                            const playerFaceCount = animated.faceCount;
+                            const spotFaceCount = spot.faceCount;
+                            animated = Model.merge([animated, spot], 2);
+                            if (playerLayers) {
+                                const mergedLayers = new Uint8Array(playerFaceCount + spotFaceCount);
+                                mergedLayers.set(playerLayers.subarray(0, playerFaceCount), 0);
+                                mergedLayers.fill(7, playerFaceCount);
+                                animated.faceRenderLayers = mergedLayers;
+                            }
                         }
                     }
-                }
-                model = animated;
-                animatedByBuilder = true;
-            } else if (spec.chathead) {
-                const built = buildCustomChathead(spec, extraModels);
-                if (!built.model) return built.error ?? "No chathead model available to draw";
-                referenceModel = built.model;
-                const frameIndex = spec.sequenceFrame ?? 0;
-                const seqFrames = sequenceFrameCount(client, spec.sequenceId);
-                model = spec.sequenceId !== undefined && spec.sequenceId >= 0
-                    ? renderer.animateModel(built.model, spec.sequenceId, seqFrames > 0 ? frameIndex % seqFrames : 0)
-                    : built.model;
-                animatedByBuilder = true;
-            } else if (spec.direct) {
-                const built = buildDirect(kind, spec, extraModels);
-                if (!built.model) return built.error ?? "No model available to draw";
-                model = built.model;
-            } else if (kind === "npc") {
-                try {
-                    const npcType = client.npcTypeLoader?.load?.(id);
-                    if (npcType) {
-                        const npcModels = new NpcModelLoader(
-                            client.npcTypeLoader, client.modelLoader, client.textureLoader,
-                            client.seqTypeLoader, client.seqFrameLoader, client.skeletalSeqLoader,
-                            client.varManager,
-                        );
-                        model = npcModels.getModel(npcType, spec.sequenceId ?? -1, spec.sequenceFrame ?? 0) ?? null;
-                        animatedByBuilder = model !== null;
-                    }
-                } catch (error) {
-                    return `Could not build npc ${id}: ${String((error as Error).message ?? error)}`;
-                }
-            } else if (kind === "spotanim") {
-                // A graphic is one model plus a sequence; the renderer applies the frame below. The model
-                // loader gives model data, which only animates once lit, so light it as the game lights
-                // a graphic (its ambient + 64, contrast + 850).
-                const data = merge(spec.modelIds, extraModels) as unknown as { light?: (...args: unknown[]) => Model } | null;
-                if (!data) return `Graphic ${id} has no model`;
-                model = typeof data.light === "function"
-                    ? data.light(client.textureLoader, (spec.ambient ?? 0) + 64, (spec.contrast ?? 0) + 850, -30, -50, -30)
-                    : data as unknown as Model;
-            } else if (kind === "item") {
-                try {
-                    const objModels = new ObjModelLoader(client.objTypeLoader, client.modelLoader, client.textureLoader);
-                    model = objModels.getModel(id, 1) ?? null;
-                } catch (error) {
-                    return `Could not build item ${id}: ${String((error as Error).message ?? error)}`;
-                }
-            } else if (kind === "loc") {
-                const type = locTypeOf(id);
-                if (type) {
+                    model = animated;
+                    animatedByBuilder = true;
+                } else if (spec.npcAppearance) {
+                    const built = buildNpcPlayerAppearance(spec);
+                    if (!built.model) return built.error ?? "No player gear model available to draw";
+                    referenceModel = built.model;
+                    const frameIndex = spec.sequenceFrame ?? 0;
+                    const seqFrames = sequenceFrameCount(client, spec.sequenceId);
+                    model = spec.sequenceId !== undefined && spec.sequenceId >= 0
+                        ? renderer.animateModel(built.model, spec.sequenceId, seqFrames > 0 ? frameIndex % seqFrames : 0)
+                        : built.model;
+                    animatedByBuilder = true;
+                } else if (spec.chathead) {
+                    const built = buildCustomChathead(spec, extraModels);
+                    if (!built.model) return built.error ?? "No chathead model available to draw";
+                    referenceModel = built.model;
+                    const frameIndex = spec.sequenceFrame ?? 0;
+                    const seqFrames = sequenceFrameCount(client, spec.sequenceId);
+                    model = spec.sequenceId !== undefined && spec.sequenceId >= 0
+                        ? renderer.animateModel(built.model, spec.sequenceId, seqFrames > 0 ? frameIndex % seqFrames : 0)
+                        : built.model;
+                    animatedByBuilder = true;
+                } else if (spec.direct) {
+                    const built = buildDirect(kind, spec, extraModels);
+                    if (!built.model) return built.error ?? "No model available to draw";
+                    model = built.model;
+                } else if (kind === "npc") {
                     try {
-                        model = (locModels.getModel(type, shape, rotation) as unknown as Model) ?? null;
+                        const npcType = client.npcTypeLoader?.load?.(id);
+                        if (npcType) {
+                            const npcModels = new NpcModelLoader(
+                                client.npcTypeLoader, client.modelLoader, client.textureLoader,
+                                client.seqTypeLoader, client.seqFrameLoader, client.skeletalSeqLoader,
+                                client.varManager, 0, client.idkTypeLoader, client.objTypeLoader,
+                            );
+                            model = npcModels.getModel(npcType, spec.sequenceId ?? -1, spec.sequenceFrame ?? 0) ?? null;
+                            animatedByBuilder = model !== null;
+                        }
                     } catch (error) {
-                        return `Could not build loc ${id} as ${shapeLabel(shape)}: ${String((error as Error).message ?? error)}`;
+                        return `Could not build npc ${id}: ${String((error as Error).message ?? error)}`;
                     }
-                    if (!model) return `Loc ${id} has no model for ${shapeLabel(shape)}`;
+                } else if (kind === "spotanim") {
+                    // A graphic is one model plus a sequence; the renderer applies the frame below. The model
+                    // loader gives model data, which only animates once lit, so light it as the game lights
+                    // a graphic (its ambient + 64, contrast + 850).
+                    const data = merge(spec.modelIds, extraModels) as unknown as { light?: (...args: unknown[]) => Model } | null;
+                    if (!data) return `Graphic ${id} has no model`;
+                    model = typeof data.light === "function"
+                        ? data.light(client.textureLoader, (spec.ambient ?? 0) + 64, (spec.contrast ?? 0) + 850, -30, -50, -30)
+                        : data as unknown as Model;
+                } else if (kind === "item") {
+                    try {
+                        const objModels = new ObjModelLoader(client.objTypeLoader, client.modelLoader, client.textureLoader);
+                        model = objModels.getModel(id, 1) ?? null;
+                    } catch (error) {
+                        return `Could not build item ${id}: ${String((error as Error).message ?? error)}`;
+                    }
+                } else if (kind === "loc") {
+                    const type = locTypeOf(id);
+                    if (type) {
+                        try {
+                            model = (locModels.getModel(type, shape, rotation) as unknown as Model) ?? null;
+                        } catch (error) {
+                            return `Could not build loc ${id} as ${shapeLabel(shape)}: ${String((error as Error).message ?? error)}`;
+                        }
+                        if (!model) return `Loc ${id} has no model for ${shapeLabel(shape)}`;
+                    }
                 }
+                model ??= merge(spec.modelIds, extraModels);
+                if (!model) {
+                    lastHasAnimatedTextures = false;
+                    return spec.modelIds.length ? `Model ${spec.modelIds[0]} is not in the cache's model archive` : `${kind} ${id} has no model to draw`;
+                }
+                lastHasAnimatedTextures = detectAnimatedTextures(model, spec.textureEffects);
+                builtCache = {
+                    key: modelCacheKey,
+                    model,
+                    referenceModel,
+                    animatedByBuilder,
+                    dynamicEffects,
+                    hasAnimatedTextures: lastHasAnimatedTextures,
+                };
             }
-            model ??= merge(spec.modelIds, extraModels);
-            if (!model) return spec.modelIds.length ? `Model ${spec.modelIds[0]} is not in the cache's model archive` : `${kind} ${id} has no model to draw`;
             try {
+                if (lastHasAnimatedTextures) {
+                    GearVisualRegistry.setTime(textureTimeMs);
+                }
+                let customTextures: Map<number, { size: number; pixels: Int32Array }> | undefined;
+                if (dynamicEffects.size > 0) {
+                    customTextures = new Map();
+                    const timeSec = textureTimeMs / 1000;
+                    const brightness = getPaletteBrightness();
+                    for (const [texId, effect] of dynamicEffects.entries()) {
+                        const pixels = renderItemTextureEffectPixels(effect, baseTextureLoader, timeSec, 128, brightness);
+                        customTextures.set(texId, { size: 128, pixels });
+                    }
+                }
                 const chatheadPitch = spec.chathead ? Math.round((spec.chathead.pitch || 0) * turn) : 0;
                 const chatheadYaw = spec.chathead ? Math.round((spec.chathead.yaw || 0) * turn) : 0;
                 const chatheadZoom = spec.chathead ? Math.max(0.25, Math.min(4, (spec.chathead.zoom || 100) / 100)) : 1;
@@ -865,10 +1118,30 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
                     offsetX2d: (spec.offsetX2d ?? 0) + chatheadOffX,
                     offsetY2d: (spec.offsetY2d ?? 0) + chatheadOffY,
                     ambient: spec.ambient, contrast: spec.contrast,
-                    depthTest: Boolean(spec.playerBase) || Boolean(spec.chathead) || orbitYaw !== 0 || orbitPitch !== 0,
+                    depthTest: Boolean(spec.playerBase) || Boolean(spec.npcAppearance) || Boolean(spec.chathead) || orbitYaw !== 0 || orbitPitch !== 0,
                     sequenceId: animatedByBuilder ? undefined : spec.sequenceId,
                     sequenceFrame: animatedByBuilder ? undefined : spec.sequenceFrame,
+                    textureTimeMs,
+                    customTextures,
                 };
+                if (spec.exactCamera) {
+                    model.calculateBoundsCylinder?.();
+                    const scale = renderSize / 36;
+                    const drawn = renderer.renderModelInstanceToCanvasWidget(model, {
+                        ...params,
+                        zoom3d: Math.max(1, Math.round(512 * scale)),
+                        centerX: Math.round((16 / 36) * renderSize),
+                        centerY: Math.round(renderSize / 2),
+                        modelHeightOffset2d: ((model.height ?? 0) / 2) | 0,
+                    }, renderSize, renderSize);
+                    if (!drawn) return "The model renderer returned nothing";
+                    canvas.width = renderSize;
+                    canvas.height = renderSize;
+                    canvas.style.width = `${size}px`;
+                    canvas.style.height = `${size}px`;
+                    context.drawImage(drawn.canvas, 0, 0);
+                    return null;
+                }
                 if (framing?.key !== framingKey) {
                     const refParams = referenceModel
                         ? {
@@ -887,7 +1160,7 @@ export function createPreviewRenderer(client: OsrsClient): PreviewRenderer {
                     if (!bounds) return "The model drew nothing";
                     framing = { key: framingKey, ...bounds };
                 }
-                const fillRatio = spec.playerBase ? 0.66 : spec.chathead ? 0.78 : 0.8;
+                const fillRatio = (spec.playerBase || (spec.npcAppearance && !spec.npcAppearanceChathead)) ? 0.66 : spec.chathead ? 0.78 : 0.8;
                 const scale = renderSize * fillRatio / framing.extent * zoom * chatheadZoom;
                 // Increase projection resolution before rasterising, rather than enlarging pixels afterwards.
                 const drawn = renderer.renderModelInstanceToCanvasWidget(model, {

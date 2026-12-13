@@ -1,3 +1,8 @@
+import { getCustomDefinitionKey, getCustomDefinitions } from "../../../custom/definitions/CustomDefinitionStore";
+import { CustomItemRegistry } from "../../../custom/items/CustomItemRegistry";
+import { CustomItemTextureRegistry } from "../../../custom/items/CustomItemTextureRegistry";
+import { CustomModelRegistry } from "../../../custom/items/CustomModelRegistry";
+import { CustomNpcAppearanceRegistry } from "../../../custom/npcs/CustomNpcAppearanceRegistry";
 import { createEditorCloseButton, createConfigIcon, EDITOR_TOP_BAR_CLEARANCE } from "./EditorToolbar";
 
 /**
@@ -43,6 +48,7 @@ export class EditorPalette {
     private lastResults?: PaletteResult[];
     private lastLoading?: boolean;
     private lastMode?: PaletteMode;
+    private lastCustomKey = "";
 
     public constructor(private readonly options: EditorPaletteOptions) {
         this.element = document.createElement("div");
@@ -201,8 +207,37 @@ export class EditorPalette {
         }
     }
 
+    private customContentKey(): string {
+        return `${getCustomDefinitionKey()}:${CustomNpcAppearanceRegistry.revision}:${CustomModelRegistry.revision}:${CustomItemRegistry.revision}:${CustomItemTextureRegistry.revision}`;
+    }
+
+    private getCustomEntries(mode: PaletteMode): PaletteResult[] {
+        const byId = new Map<number, PaletteResult>();
+        for (const row of getCustomDefinitions()) {
+            if (row.kind !== mode) continue;
+            const rawName = typeof row.fields?.name === "string" ? row.fields.name.trim() : "";
+            byId.set(row.id, { id: row.id, name: rawName && rawName !== "null" ? rawName : `Custom #${row.id}` });
+        }
+        if (mode === "item") {
+            for (const entry of CustomItemRegistry.getAll()) {
+                const rawName = typeof entry.definition?.objType?.name === "string" ? entry.definition.objType.name.trim() : "";
+                byId.set(entry.definition.id, {
+                    id: entry.definition.id,
+                    name: rawName && rawName !== "null" ? rawName : `Custom #${entry.definition.id}`,
+                });
+            }
+        }
+        return [...byId.values()].sort((left, right) => left.id - right.id);
+    }
+
     public renderResults(results: PaletteResult[], loading: boolean): void {
-        if (this.lastResults === results && this.lastMode === this.mode && this.lastLoading === loading) return;
+        const customKey = this.customContentKey();
+        const customChanged = customKey !== this.lastCustomKey;
+        if (customChanged) {
+            this.thumbnailCache.clear();
+            this.lastCustomKey = customKey;
+        }
+        if (!customChanged && this.lastResults === results && this.lastMode === this.mode && this.lastLoading === loading) return;
         this.lastResults = results;
         this.lastMode = this.mode;
         this.lastLoading = loading;
@@ -216,9 +251,17 @@ export class EditorPalette {
         if (results.length === 0) {
             const query = this.input.value.trim();
             const recent = this.recent.get(this.mode);
-            if (!query && recent?.length) {
-                this.results.append(this.createMessageRow("Recently used"));
-                for (const result of recent) this.results.append(this.createResultRow(result));
+            const custom = !query ? this.getCustomEntries(this.mode) : [];
+            if (!query && (recent?.length || custom.length)) {
+                if (custom.length) {
+                    const customLabel = this.mode === "npc" ? "Custom NPCs" : this.mode === "loc" ? "Custom objects" : "Custom items";
+                    this.results.append(this.createMessageRow(customLabel));
+                    for (const result of custom) this.results.append(this.createResultRow(result));
+                }
+                if (recent?.length) {
+                    this.results.append(this.createMessageRow("Recently used"));
+                    for (const result of recent) this.results.append(this.createResultRow(result));
+                }
                 this.syncResultButtons();
                 this.scheduleThumbnail();
                 return;
@@ -405,6 +448,26 @@ export class EditorPalette {
             this.options.onInspect(result.id);
         });
         row.append(pick);
+        const badgeText = this.mode === "npc" && CustomNpcAppearanceRegistry.has(result.id)
+            ? "Geared"
+            : result.id >= 50000
+              ? "Custom"
+              : "";
+        if (badgeText) {
+            const badge = document.createElement("span");
+            badge.textContent = badgeText;
+            Object.assign(badge.style, {
+                flex: "0 0 auto",
+                padding: "1px 5px",
+                borderRadius: "3px",
+                font: "600 10px/1.3 sans-serif",
+                letterSpacing: "0.02em",
+                color: badgeText === "Geared" ? "#fde68a" : "#bfdbfe",
+                background: badgeText === "Geared" ? "rgba(217, 119, 6, 0.25)" : "rgba(59, 130, 246, 0.22)",
+                border: badgeText === "Geared" ? "1px solid rgba(251, 191, 36, 0.35)" : "1px solid rgba(96, 165, 250, 0.35)",
+            });
+            row.append(badge);
+        }
         if (this.mode === "loc" && this.options.onAddSwatch) {
             const add = document.createElement("button"); add.type = "button"; add.textContent = "+";
             add.title = "Add to object swatches"; add.setAttribute("aria-label", `Add ${result.name} to object swatches`);

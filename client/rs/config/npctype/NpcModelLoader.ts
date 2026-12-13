@@ -1,4 +1,7 @@
 import { SampledAnimationRegistry } from "../../../custom/animations/SampledAnimationRegistry";
+import { CustomItemTextureRegistry } from "../../../custom/items/CustomItemTextureRegistry";
+import { buildPlayerAppearanceFromConfig } from "../../../custom/npcs/CustomNpcAppearance";
+import { CustomNpcAppearanceRegistry } from "../../../custom/npcs/CustomNpcAppearanceRegistry";
 import { applyInterpolatedFrames, interpolationFrame, type ActorInterpolation } from "../../model/seq/FrameInterpolation";
 import { Model } from "../../model/Model";
 import { ModelData } from "../../model/ModelData";
@@ -6,6 +9,9 @@ import { ModelLoader } from "../../model/ModelLoader";
 import { SeqFrameLoader } from "../../model/seq/SeqFrameLoader";
 import { SkeletalSeqLoader } from "../../model/skeletal/SkeletalSeqLoader";
 import { TextureLoader } from "../../texture/TextureLoader";
+import type { IdkTypeLoader } from "../idktype/IdkTypeLoader";
+import type { ObjTypeLoader } from "../objtype/ObjTypeLoader";
+import { PlayerModelLoader } from "../player/PlayerModelLoader";
 import { SeqType } from "../seqtype/SeqType";
 import { SeqTypeLoader } from "../seqtype/SeqTypeLoader";
 import { VarManager } from "../vartype/VarManager";
@@ -15,6 +21,9 @@ import { NpcTypeLoader } from "./NpcTypeLoader";
 export class NpcModelLoader {
     modelCache: Map<number, Model>;
     private sampledRevision = SampledAnimationRegistry.revision;
+    private appearanceRevision = CustomNpcAppearanceRegistry.revision;
+    private itemTextureRevision = CustomItemTextureRegistry.revision;
+    private playerModelLoader: PlayerModelLoader | undefined;
 
     constructor(
         readonly npcTypeLoader: NpcTypeLoader,
@@ -25,6 +34,8 @@ export class NpcModelLoader {
         readonly skeletalSeqLoader: SkeletalSeqLoader | undefined,
         readonly varManager: VarManager,
         readonly maxCacheEntries = 0,
+        readonly idkTypeLoader?: IdkTypeLoader,
+        readonly objTypeLoader?: ObjTypeLoader,
     ) {
         this.modelCache = new Map();
     }
@@ -59,7 +70,11 @@ export class NpcModelLoader {
             return undefined;
         }
 
-        if (this.sampledRevision !== SampledAnimationRegistry.revision) {
+        if (
+            this.sampledRevision !== SampledAnimationRegistry.revision ||
+            this.appearanceRevision !== CustomNpcAppearanceRegistry.revision ||
+            this.itemTextureRevision !== CustomItemTextureRegistry.revision
+        ) {
             this.clearCache();
         }
         let model = this.modelCache.get(npcType.id);
@@ -68,49 +83,65 @@ export class NpcModelLoader {
             this.modelCache.set(npcType.id, model);
         }
         if (!model) {
-            const missesBefore = this.modelLoader.missCount ?? 0;
-            const models = new Array<ModelData>(npcType.modelIds.length);
-            for (let i = 0; i < models.length; i++) {
-                const modelData = this.modelLoader.getModel(npcType.modelIds[i]);
-                if (modelData) {
-                    models[i] = modelData;
+            const customAppearance = CustomNpcAppearanceRegistry.get(npcType.id);
+            if (customAppearance && this.idkTypeLoader && this.objTypeLoader) {
+                this.playerModelLoader ??= new PlayerModelLoader(
+                    this.idkTypeLoader,
+                    this.objTypeLoader,
+                    this.modelLoader,
+                    this.textureLoader,
+                );
+                const appearance = buildPlayerAppearanceFromConfig(customAppearance, this.idkTypeLoader);
+                const composed = this.playerModelLoader.buildStaticModelFromEquipment(appearance, appearance.equip);
+                if (!composed) {
+                    return undefined;
                 }
-            }
-            if ((this.modelLoader.missCount ?? 0) !== missesBefore) {
-                // A part is still streaming in; don't cache a partial merge.
-                return undefined;
-            }
-
-            // A sampled model owns its exact vertex order, including coincident vertices.
-            const merged = models.length === 1 && models[0] && SampledAnimationRegistry.hasModel(npcType.modelIds[0])
-                ? models[0]
-                : ModelData.merge(models, models.length);
-
-            if (npcType.recolorFrom) {
-                const retexture =
-                    npcType.cacheInfo.game === "runescape" && npcType.cacheInfo.revision <= 464;
-                for (let i = 0; i < npcType.recolorFrom.length; i++) {
-                    merged.recolor(npcType.recolorFrom[i], npcType.recolorTo[i]);
-                    if (retexture) {
-                        merged.retexture(npcType.recolorFrom[i], npcType.recolorTo[i]);
+                model = composed;
+            } else {
+                const missesBefore = this.modelLoader.missCount ?? 0;
+                const models = new Array<ModelData>(npcType.modelIds.length);
+                for (let i = 0; i < models.length; i++) {
+                    const modelData = this.modelLoader.getModel(npcType.modelIds[i]);
+                    if (modelData) {
+                        models[i] = modelData;
                     }
                 }
-            }
-
-            if (npcType.retextureFrom) {
-                for (let i = 0; i < npcType.retextureFrom.length; i++) {
-                    merged.retexture(npcType.retextureFrom[i], npcType.retextureTo[i]);
+                if ((this.modelLoader.missCount ?? 0) !== missesBefore) {
+                    // A part is still streaming in; don't cache a partial merge.
+                    return undefined;
                 }
-            }
 
-            model = merged.light(
-                this.textureLoader,
-                npcType.ambient + 64,
-                npcType.contrast * 5 + 850,
-                -30,
-                -50,
-                -30,
-            );
+                // A sampled model owns its exact vertex order, including coincident vertices.
+                const merged = models.length === 1 && models[0] && SampledAnimationRegistry.hasModel(npcType.modelIds[0])
+                    ? models[0]
+                    : ModelData.merge(models, models.length);
+
+                if (npcType.recolorFrom) {
+                    const retexture =
+                        npcType.cacheInfo.game === "runescape" && npcType.cacheInfo.revision <= 464;
+                    for (let i = 0; i < npcType.recolorFrom.length; i++) {
+                        merged.recolor(npcType.recolorFrom[i], npcType.recolorTo[i]);
+                        if (retexture) {
+                            merged.retexture(npcType.recolorFrom[i], npcType.recolorTo[i]);
+                        }
+                    }
+                }
+
+                if (npcType.retextureFrom) {
+                    for (let i = 0; i < npcType.retextureFrom.length; i++) {
+                        merged.retexture(npcType.retextureFrom[i], npcType.retextureTo[i]);
+                    }
+                }
+
+                model = merged.light(
+                    this.textureLoader,
+                    npcType.ambient + 64,
+                    npcType.contrast * 5 + 850,
+                    -30,
+                    -50,
+                    -30,
+                );
+            }
 
             this.modelCache.set(npcType.id, model);
             while (this.maxCacheEntries > 0 && this.modelCache.size > this.maxCacheEntries) {
@@ -413,5 +444,7 @@ export class NpcModelLoader {
     clearCache(): void {
         this.modelCache.clear();
         this.sampledRevision = SampledAnimationRegistry.revision;
+        this.appearanceRevision = CustomNpcAppearanceRegistry.revision;
+        this.itemTextureRevision = CustomItemTextureRegistry.revision;
     }
 }

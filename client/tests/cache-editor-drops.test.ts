@@ -109,6 +109,10 @@ test("CacheEditor opens NPC Drop Editor via ?mode=drop-editor, switches Custom &
     const customNpcData = {
         revision: "rev-1",
         npc: { id: 50000, name: "Shadow Warlord", combatLevel: 350, hitpoints: 800, custom: true, exists: true, boss: true },
+        preview: {
+            modelIds: [28000],
+            animations: { idle: 808, walk: 819, run: 824, attack: 7045, block: 424, death: 836 },
+        },
         tableId: "custom_npc_50000",
         availableTables: [{ tableId: "custom_npc_50000", label: "Shadow Warlord Drops" }],
         table: {
@@ -130,6 +134,10 @@ test("CacheEditor opens NPC Drop Editor via ?mode=drop-editor, switches Custom &
     const regularNpcData = {
         revision: "rev-1",
         npc: { id: 415, name: "Abyssal demon", combatLevel: 124, hitpoints: 150, custom: false, exists: true, boss: false },
+        preview: {
+            modelIds: [5062],
+            animations: { idle: 1536, walk: 1534, run: -1, attack: 1537, block: 1538, death: 1539 },
+        },
         tableId: "abyssal_demon",
         availableTables: [{ tableId: "abyssal_demon", label: "Abyssal demon Drops" }],
         table: {
@@ -213,13 +221,33 @@ test("CacheEditor opens NPC Drop Editor via ?mode=drop-editor, switches Custom &
         await act(async () => { root.render(React.createElement(CacheEditor, { client })); });
         await act(async () => { await new Promise((r) => setTimeout(r, 80)); });
 
-        // NPC Drops tab is active and Shadow Warlord (Custom NPC) drops render with OSRS rarity pills.
+        // NPC Drops tab is active and Shadow Warlord (Custom NPC) drops render with OSRS rarity pills + 3D NPC showcase.
         const activeTab = container.querySelector('button[role="tab"][aria-selected="true"]');
         assert.equal(activeTab?.textContent, "NPC Drops");
         assert.match(container.textContent ?? "", /Shadow Warlord/);
         assert.match(container.textContent ?? "", /Dragon bones/);
         assert.match(container.textContent ?? "", /Abyssal whip/);
         assert.ok(container.querySelector(".osrs-rarity-pill.is-always"), "shows Always rarity pill");
+
+        const showcase = container.querySelector<HTMLElement>('[aria-label="NPC 3D showcase"]');
+        assert.ok(showcase, "renders 3D NPC showcase card in Drop Editor");
+        const showcaseCanvas = showcase.querySelector<HTMLCanvasElement>("canvas");
+        assert.ok(showcaseCanvas, "renders 3D preview canvas for the active NPC");
+        const animPills = [...showcase.querySelectorAll<HTMLButtonElement>('[aria-label="NPC showcase animations"] button')];
+        assert.deepEqual(
+            animPills.map((b) => b.textContent?.trim()),
+            ["Idle", "Walk", "Run", "Attack", "Block", "Death", "Still"],
+            "lists all available animations for the active NPC",
+        );
+        const attackPill = animPills.find((b) => b.textContent?.trim() === "Attack")!;
+        await act(async () => { attackPill.click(); });
+        assert.match(showcase.textContent ?? "", /Seq 7045/, "switches active NPC animation to Attack");
+        const wheelEvt = new dom.window.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -120 });
+        showcaseCanvas.dispatchEvent(wheelEvt);
+        assert.equal(wheelEvt.defaultPrevented, true, "prevents menu scroll when zooming NPC showcase");
+        const ctxEvt = new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+        showcaseCanvas.dispatchEvent(ctxEvt);
+        assert.equal(ctxEvt.defaultPrevented, true, "suppresses browser context menu on right-click over NPC showcase");
 
         // Run the built-in Kill Simulator!
         const simTab = Array.from(container.querySelectorAll('button[role="tab"]')).find((b) => b.textContent === "Simulate Kills")!;
@@ -242,6 +270,8 @@ test("CacheEditor opens NPC Drop Editor via ?mode=drop-editor, switches Custom &
         await act(async () => { await new Promise((r) => setTimeout(r, 80)); });
         assert.match(container.textContent ?? "", /Abyssal demon/);
         assert.ok(container.querySelector(".drop-shared-warning"), "warns when table is shared by other NPCs");
+        const regShowcase = container.querySelector<HTMLElement>('[aria-label="NPC 3D showcase"]');
+        assert.match(regShowcase?.textContent ?? "", /Seq 1536/, "updates showcase animation to regular NPC Idle sequence");
 
         const saveRegularBtn = Array.from(container.querySelectorAll("button")).find((b) => /Save Drop Table/i.test(b.textContent ?? ""))!;
         await act(async () => { saveRegularBtn.click(); });

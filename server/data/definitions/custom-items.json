@@ -378,5 +378,455 @@
         "accuracyPercent": 10
       }
     ]
+  },
+  {
+    "id": 50010,
+    "objType": {
+      "name": "Epic Battle Axe",
+      "examine": "Your only friend!",
+      "isMembers": false,
+      "model": 1000000,
+      "maleModel": 1000006,
+      "maleModel1": -1,
+      "maleModel2": -1,
+      "femaleModel": 1000006,
+      "femaleModel1": -1,
+      "femaleModel2": -1,
+      "maleHeadModel": -1,
+      "femaleHeadModel": -1,
+      "resizeX": 128,
+      "resizeY": 128,
+      "resizeZ": 128,
+      "manwearXOff": 0,
+      "manwearYOff": 0,
+      "manwearZOff": 0,
+      "womanwearXOff": 0,
+      "womanwearYOff": 0,
+      "womanwearZOff": 0,
+      "ambient": 0,
+      "contrast": 0,
+      "zoom2d": 2324,
+      "xan2d": 1744,
+      "yan2d": 65,
+      "zan2d": 0,
+      "offsetX2d": 0,
+      "offsetY2d": 0,
+      "price": 0,
+      "weight": 0,
+      "wearPos": 3,
+      "wearPos2": 5,
+      "stackability": 0,
+      "isTradable": false,
+      "inventoryActions": [
+        null,
+        "Wield",
+        null,
+        null,
+        "Drop"
+      ],
+      "groundActions": [
+        null,
+        null,
+        "Take",
+        null,
+        null
+      ],
+      "recolorFrom": [],
+      "recolorTo": [],
+      "retextureFrom": [],
+      "retextureTo": [],
+      "note": -1,
+      "noteTemplate": -1,
+      "unnotedId": -1,
+      "notedId": -1,
+      "placeholder": -1,
+      "placeholderTemplate": -1
+    },
+    "itemDef": {
+      "equipmentType": "WEAPON",
+      "doubleHanded": true,
+      "stackable": false,
+      "tradeable": false,
+      "dropable": true,
+      "sellable": false,
+      "value": 0,
+      "highAlch": 0,
+      "lowAlch": 0,
+      "attackSpeed": 4,
+      "attackRange": 3,
+      "bonuses": [
+        0,
+        170,
+        18,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        200,
+        0,
+        0,
+        0
+      ],
+      "requirements": [
+        80,
+        0,
+        80,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "weaponInterface": "GREATAXE"
+    },
+    "models": {
+      "1000000": "drop/drop.dat",
+      "1000006": "drop/equip.dat"
+    },
+    "specialAttack": {
+      "from": 11061,
+      "energy": 35,
+      "custom": {
+        "name": "Berserker Fury",
+        "shout": "I am the Juggernaut!",
+        "style": "melee",
+        "hitCount": 2,
+        "accuracyMultiplier": 1.35,
+        "damageMultiplier": 1.1,
+        "conditions": [
+          {
+            "type": "self_hp_percent",
+            "mode": "bonus",
+            "bonusDamagePercent": 40,
+            "bonusAccuracyPercent": 20,
+            "comparator": "below",
+            "threshold": 50
+          }
+        ],
+        "buffs": [
+          {
+            "type": "temp_combat_buff",
+            "trigger": "on_cast",
+            "chance": 100,
+            "durationTicks": 30,
+            "damagePercent": 15,
+            "accuracyPercent": 10,
+            "damageReductionPercent": 0
+          },
+          {
+            "type": "stat_boost",
+            "trigger": "on_cast",
+            "chance": 100,
+            "onlyWhenConditionsMet": true,
+            "skill": "STRENGTH",
+            "flat": 10,
+            "percent": 10
+          },
+          {
+            "type": "bonus_hit",
+            "trigger": "on_hit",
+            "chance": 100,
+            "minDamage": 5,
+            "maxDamage": 15
+          },
+          {
+            "type": "special_refund",
+            "trigger": "on_hit",
+            "chance": 100,
+            "percent": 10
+          }
+        ]
+      }
+    },
+    "effects": [
+      {
+        "type": "damage_boost",
+        "style": "melee",
+        "target": "npc",
+        "damagePercent": 50,
+        "accuracyPercent": 5
+      },
+      {
+        "type": "bonus_damage",
+        "chance": 20,
+        "minDamage": 2,
+        "maxDamage": 8
+      },
+      {
+        "type": "bonus_damage",
+        "chance": 20,
+        "minDamage": 2,
+        "maxDamage": 8
+      }
+    ]
+  },
+  {
+    "id": 50011,
+    "objType": {
+      "name": "Epic Fire Battle Axe",
+      "examine": "Your only Fiery friend!",
+      "isMembers": false,
+      "model": 1000000,
+      "maleModel": 1000006,
+      "maleModel1": -1,
+      "maleModel2": -1,
+      "femaleModel": 1000006,
+      "femaleModel1": -1,
+      "femaleModel2": -1,
+      "maleHeadModel": -1,
+      "femaleHeadModel": -1,
+      "resizeX": 128,
+      "resizeY": 128,
+      "resizeZ": 128,
+      "manwearXOff": 0,
+      "manwearYOff": 0,
+      "manwearZOff": 0,
+      "womanwearXOff": 0,
+      "womanwearYOff": 0,
+      "womanwearZOff": 0,
+      "ambient": 0,
+      "contrast": 0,
+      "zoom2d": 2315,
+      "xan2d": 1586,
+      "yan2d": 9,
+      "zan2d": 0,
+      "offsetX2d": 0,
+      "offsetY2d": 0,
+      "price": 0,
+      "weight": 0,
+      "wearPos": 3,
+      "wearPos2": 5,
+      "stackability": 0,
+      "isTradable": false,
+      "inventoryActions": [
+        null,
+        "Wield",
+        null,
+        null,
+        "Drop"
+      ],
+      "groundActions": [
+        null,
+        null,
+        "Take",
+        null,
+        null
+      ],
+      "recolorFrom": [
+        0,
+        14,
+        48,
+        63903
+      ],
+      "recolorTo": [
+        0,
+        14,
+        48,
+        816
+      ],
+      "retextureFrom": [],
+      "retextureTo": [],
+      "note": -1,
+      "noteTemplate": -1,
+      "unnotedId": -1,
+      "notedId": -1,
+      "placeholder": -1,
+      "placeholderTemplate": -1
+    },
+    "itemDef": {
+      "equipmentType": "WEAPON",
+      "doubleHanded": true,
+      "stackable": false,
+      "tradeable": false,
+      "dropable": true,
+      "sellable": false,
+      "value": 0,
+      "highAlch": 0,
+      "lowAlch": 0,
+      "attackSpeed": 4,
+      "attackRange": 3,
+      "bonuses": [
+        0,
+        170,
+        18,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        200,
+        0,
+        0,
+        0
+      ],
+      "requirements": [
+        80,
+        0,
+        80,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "weaponInterface": "GREATAXE"
+    },
+    "specialAttack": {
+      "from": 11061,
+      "energy": 35,
+      "custom": {
+        "name": "Berserker Fury",
+        "shout": "I am the Juggernaut!",
+        "style": "melee",
+        "hitCount": 2,
+        "accuracyMultiplier": 1.35,
+        "damageMultiplier": 1.1,
+        "aoe": {
+          "radius": 2,
+          "maxTargets": 5,
+          "requiresMultiCombat": false
+        },
+        "conditions": [
+          {
+            "type": "self_hp_percent",
+            "mode": "bonus",
+            "bonusDamagePercent": 40,
+            "bonusAccuracyPercent": 20,
+            "comparator": "below",
+            "threshold": 50
+          },
+          {
+            "type": "target_status",
+            "mode": "bonus",
+            "bonusDamagePercent": 30,
+            "bonusAccuracyPercent": 100,
+            "status": "burning"
+          }
+        ],
+        "buffs": [
+          {
+            "type": "temp_combat_buff",
+            "trigger": "on_cast",
+            "chance": 100,
+            "durationTicks": 30,
+            "damagePercent": 15,
+            "accuracyPercent": 10,
+            "damageReductionPercent": 0
+          },
+          {
+            "type": "stat_boost",
+            "trigger": "on_cast",
+            "chance": 100,
+            "onlyWhenConditionsMet": true,
+            "skill": "STRENGTH",
+            "flat": 10,
+            "percent": 10
+          },
+          {
+            "type": "bonus_hit",
+            "trigger": "on_hit",
+            "chance": 100,
+            "minDamage": 5,
+            "maxDamage": 15
+          },
+          {
+            "type": "special_refund",
+            "trigger": "on_hit",
+            "chance": 100,
+            "percent": 10
+          }
+        ]
+      }
+    },
+    "effects": [
+      {
+        "type": "damage_boost",
+        "style": "melee",
+        "target": "npc",
+        "damagePercent": 50,
+        "accuracyPercent": 5
+      },
+      {
+        "type": "bonus_damage",
+        "chance": 20,
+        "minDamage": 2,
+        "maxDamage": 8
+      },
+      {
+        "type": "bonus_damage",
+        "chance": 20,
+        "minDamage": 2,
+        "maxDamage": 8
+      },
+      {
+        "type": "burn",
+        "chance": 25,
+        "damage": 20,
+        "severity": "incendiary"
+      }
+    ],
+    "textureEffects": [
+      {
+        "target": "color",
+        "slot": 48,
+        "source": "cache",
+        "projection": "box",
+        "textureId": 40,
+        "preset": "fire-cape"
+      },
+      {
+        "target": "color",
+        "slot": 0,
+        "source": "cache",
+        "projection": "box",
+        "textureId": 40,
+        "preset": "fire-cape"
+      },
+      {
+        "target": "color",
+        "slot": 14,
+        "source": "cache",
+        "projection": "box",
+        "textureId": 40,
+        "preset": "fire-cape"
+      }
+    ]
   }
 ]

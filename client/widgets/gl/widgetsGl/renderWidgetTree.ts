@@ -1,4 +1,5 @@
 import { ClientState } from "../../../game/ClientState";
+import { CustomNpcAppearanceRegistry } from "../../../custom/npcs/CustomNpcAppearanceRegistry";
 import { CustomNpcChatheadRegistry } from "../../../custom/npcs/CustomNpcChatheadRegistry";
 import { resolveMapElement } from "../../../custom/sprites/CustomMapElement";
 import { hintArrow, hintArrowTileOffset, isHintArrowBlinkOn } from "../../../game/HintArrow";
@@ -3415,7 +3416,7 @@ export function renderWidgetTreeGL(glr: GLRenderer, root: Widget, opts: GLRender
                     return null;
                 }
             })();
-            const chatheadSuffix = (w as any).isNpcChathead ? `:ch:${CustomNpcChatheadRegistry.revision}` : "";
+            const chatheadSuffix = (w as any).isNpcChathead ? `:ch:${CustomNpcChatheadRegistry.revision}:${CustomNpcAppearanceRegistry.revision}` : "";
             const cacheSuffix = `${appearanceKey ? `:pa:${appearanceKey}` : ""}${chatheadSuffix}`;
             const isPlayerDesignPreview =
                 (((w.contentType ?? 0) | 0) === 327 || ((w.contentType ?? 0) | 0) === 328) &&

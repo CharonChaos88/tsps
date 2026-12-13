@@ -9,7 +9,8 @@ import { buildModelRecolorPairs, createPreviewRenderer, previewModels, previewSp
 import { LocModelType } from "../../rs/config/loctype/LocModelType";
 import "./CacheEditor.css";
 import { CacheEditorTools } from "./CacheEditorTools";
-import { CustomMakers, useModelBytesCache } from "./CustomMakers";
+import { CustomMakers, useModelBytesCache, type InitialMakerModel } from "./CustomMakers";
+import { ItemModelPairUploader, type UploadedItemModelPair } from "./ItemModelPairUploader";
 import { ShopEditor } from "./ShopEditor";
 import { DropEditor } from "./DropEditor";
 import { ItemIcon } from "./ItemIcon";
@@ -111,10 +112,11 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
     // Native sections: definitions, assets, and the dedicated NPC/Item makers.
     const [mode, setModeState] = useState<EditorMode>(initialEditorMode);
     const [makerSidebarHost, setMakerSidebarHost] = useState<HTMLDivElement | null>(null);
-    const [pendingMakerModel, setPendingMakerModel] = useState<ModelSlotRef | null>(null);
+    const [pendingMakerModel, setPendingMakerModel] = useState<InitialMakerModel | null>(null);
     const modelCache = useModelBytesCache();
     // Asset model preview (for cache models, uploaded models before restart, and unloaded data/models/*.dat).
-    const [assetPreview, setAssetPreview] = useState<{ label: string; ref: ModelSlotRef; previewId: number | null; note?: string } | null>(null);
+    const [assetPreview, setAssetPreview] = useState<{ label: string; ref: ModelSlotRef; previewId: number | null; note?: string; pair?: { drop: ModelSlotRef; equip: ModelSlotRef } } | null>(null);
+    const [showAssetPairUpload, setShowAssetPairUpload] = useState(false);
     const assetCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const assetRendererRef = useRef<PreviewRenderer | null>(null);
     const assetDragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
@@ -265,14 +267,18 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
         if (!contentBase || !clientReady || !client) return;
         let cancelled = false;
         void (async () => {
-            const [animations, models] = await Promise.all([
+            const [animations, models, itemTextures, npcAppearances] = await Promise.all([
                 fetchContent("/api/custom-animations-data").catch(() => null),
                 fetchContent("/api/cache-custom-models").catch(() => null),
+                fetchContent("/api/custom-item-textures").catch(() => null),
+                fetchContent("/api/custom-npc-appearances").catch(() => null),
             ]);
             if (cancelled) return;
             const datasets = [
                 ...(Array.isArray(models?.rows) ? [{ key: "customModels", rows: models.rows }] : []),
                 ...(Array.isArray(animations?.rows) ? [{ key: "customAnimations", rows: animations.rows }] : []),
+                ...(Array.isArray(itemTextures?.rows) ? [{ key: "customItemTextures", rows: itemTextures.rows }] : []),
+                ...(Array.isArray(npcAppearances?.rows) ? [{ key: "customNpcAppearances", rows: npcAppearances.rows }] : []),
             ];
             if (!datasets.length) return;
             try {
@@ -916,11 +922,21 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
             canvasRef.current.getContext("2d")?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
             return;
         }
-        setPreviewError(rendererRef.current.draw(canvasRef.current, {
+        const drawAt = (timeMs: number) => rendererRef.current!.draw(canvasRef.current!, {
             kind: drawKind, id: drawId, spec, shape, rotation,
             yaw: view.yaw, pitch: view.pitch, zoom: view.zoom,
-        }));
-    }, [authoring, bodies, client, clientReady, customContent, drawId, drawKind, rotation, shape, shown, spec, tab, view]);
+            textureTimeMs: timeMs,
+        });
+        const startMs = performance.now();
+        setPreviewError(drawAt(0));
+        if (!playing || !rendererRef.current.hasAnimatedTextures()) return;
+        const timer = window.setInterval(() => {
+            if (canvasRef.current && rendererRef.current) {
+                drawAt(performance.now() - startMs);
+            }
+        }, 40);
+        return () => window.clearInterval(timer);
+    }, [authoring, bodies, client, clientReady, customContent, drawId, drawKind, playing, rotation, shape, shown, spec, tab, view]);
 
     // An animation's bodies, read once its preview opens.
     useEffect(() => {
@@ -1053,7 +1069,18 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                                 </div>
                             ) : null}
                             <div className="cache-editor-import-actions">
-                                <button type="button" className="cache-editor-secondary-button" style={styles.input} disabled={assetKind !== "model" && assetKind !== "sprite" && !isFolderKind(assetKind)} title={assetKind === "model" ? "Import a local DAT model" : assetKind === "sprite" ? "Import a PNG sprite" : isFolderKind(assetKind) ? "Pick the folder the Blender add-on exported" : "Textures can only be browsed"} onClick={() => (isFolderKind(assetKind) ? folderRef.current : fileRef.current)?.click()}>{isFolderKind(assetKind) ? "Import local folder" : "Import local"}</button>
+                                {assetKind === "model" ? (
+                                    <button
+                                        type="button"
+                                        className="cache-editor-create-button"
+                                        style={styles.input}
+                                        title="Upload an item model pair requiring both drop.dat and equip.dat"
+                                        onClick={() => setShowAssetPairUpload((open) => !open)}
+                                    >
+                                        {showAssetPairUpload ? "Hide drop + equip" : "Upload drop + equip"}
+                                    </button>
+                                ) : null}
+                                <button type="button" className="cache-editor-secondary-button" style={styles.input} disabled={assetKind !== "model" && assetKind !== "sprite" && !isFolderKind(assetKind)} title={assetKind === "model" ? "Import a single local DAT model" : assetKind === "sprite" ? "Import a PNG sprite" : isFolderKind(assetKind) ? "Pick the folder the Blender add-on exported" : "Textures can only be browsed"} onClick={() => (isFolderKind(assetKind) ? folderRef.current : fileRef.current)?.click()}>{isFolderKind(assetKind) ? "Import local folder" : assetKind === "model" ? "Import single .dat" : "Import local"}</button>
                                 <button type="button" className="cache-editor-secondary-button cache-editor-library-button" style={styles.input} disabled={assetKind !== "model" && !isFolderKind(assetKind)} title="The Blender add-ons' exports under server/data/models" onClick={() => (library?.kind === assetKind ? setLibrary(null) : void loadLibrary(assetKind))}>{library?.kind === assetKind ? "Hide asset library" : "Import from asset library"}</button>
                                 <input
                                     ref={fileRef}
@@ -1073,6 +1100,32 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                                     onChange={(event) => { if (event.target.files) void uploadFolder(event.target.files); event.target.value = ""; }}
                                 />
                             </div>
+                            {assetKind === "model" && showAssetPairUpload ? (
+                                <ItemModelPairUploader
+                                    authoring={authoring}
+                                    modelCache={modelCache}
+                                    defaultName={uploadName}
+                                    compact
+                                    onCancel={() => setShowAssetPairUpload(false)}
+                                    onUploaded={(pair: UploadedItemModelPair) => {
+                                        setStatus(`Uploaded item model pair data/models/${pair.folder}/ (drop.dat #${pair.dropAsset.id} + equip.dat #${pair.equipAsset.id})`);
+                                        setError(null);
+                                        setUploadName("");
+                                        setShowAssetPairUpload(false);
+                                        setCustomContent((current) => current + 1);
+                                        void loadAssets("model");
+                                        if (library?.kind === "model") void loadLibrary("model");
+                                        const dropPreviewId = modelCache.previewIdFor(pair.dropRef);
+                                        setAssetPreview({
+                                            label: `${pair.folder}/ (drop.dat + equip.dat)`,
+                                            ref: pair.dropRef,
+                                            previewId: dropPreviewId,
+                                            note: `Uploaded pair: drop #${pair.dropAsset.id} + equip #${pair.equipAsset.id}`,
+                                            pair: { drop: pair.dropRef, equip: pair.equipRef },
+                                        });
+                                    }}
+                                />
+                            ) : null}
                             <span className="cache-editor-help">
                                 {assetKind === "animation" ? "An animation is the folder io_osrs_anim exports: seq.dat, frames/ and its frame maps. It is checked against the cache's skeletons and stored under server/data/assets." :
                                     assetKind === "graphic" ? "A graphic is the folder io_osrs_gfx exports: spotanim.dat, model.dat and anim/. Its model and animation are stored as their own assets." :
@@ -1180,6 +1233,32 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                                 />
                                 <button type="button" className="cache-editor-secondary-button" style={styles.input} onClick={() => void runSearch()}>Find</button>
                             </div>
+                            {assetKind === "model" && showAssetPairUpload ? (
+                                <ItemModelPairUploader
+                                    authoring={authoring}
+                                    modelCache={modelCache}
+                                    defaultName={uploadName}
+                                    compact
+                                    onCancel={() => setShowAssetPairUpload(false)}
+                                    onUploaded={(pair: UploadedItemModelPair) => {
+                                        setStatus(`Uploaded item model pair data/models/${pair.folder}/ (drop.dat #${pair.dropAsset.id} + equip.dat #${pair.equipAsset.id})`);
+                                        setError(null);
+                                        setUploadName("");
+                                        setShowAssetPairUpload(false);
+                                        setCustomContent((current) => current + 1);
+                                        void loadAssets("model");
+                                        if (library?.kind === "model") void loadLibrary("model");
+                                        const dropPreviewId = modelCache.previewIdFor(pair.dropRef);
+                                        setAssetPreview({
+                                            label: `${pair.folder}/ (drop.dat + equip.dat)`,
+                                            ref: pair.dropRef,
+                                            previewId: dropPreviewId,
+                                            note: `Uploaded pair: drop #${pair.dropAsset.id} + equip #${pair.equipAsset.id}`,
+                                            pair: { drop: pair.dropRef, equip: pair.equipRef },
+                                        });
+                                    }}
+                                />
+                            ) : null}
                             <span className="cache-editor-help">Search the selected definition type by its name or ID.</span>
                         </div>
                         <div className="cache-editor-list-heading cache-editor-results-heading">Search results <span>{hits.length}</span></div>
@@ -1242,7 +1321,7 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                             </div>
                             <div className="maker-header-actions">
                                 <button type="button" className="cache-editor-create-button" style={styles.input} onClick={() => { setPendingMakerModel(assetPreview.ref); setMode("npc-maker"); }}>Use in NPC Maker</button>
-                                <button type="button" className="cache-editor-create-button" style={styles.input} onClick={() => { setPendingMakerModel(assetPreview.ref); setMode("item-maker"); }}>Use in Item Maker</button>
+                                <button type="button" className="cache-editor-create-button" style={styles.input} onClick={() => { setPendingMakerModel(assetPreview.pair ?? assetPreview.ref); setMode("item-maker"); }}>{assetPreview.pair ? "Use drop + equip in Item Maker" : "Use in Item Maker"}</button>
                                 <button type="button" className="cache-editor-secondary-button" style={styles.input} onClick={() => setAssetPreview(null)}>Close</button>
                             </div>
                         </div>
@@ -1541,7 +1620,33 @@ export function CacheEditor({ client }: { client?: OsrsClient }) {
                             />
                             {shown.kind === "seq" && bodies && bodies.bodies.length > 0 ? (
                                 <div className="cache-editor-body-chips" aria-label="Bodies to play the animation on">
-                                    <span className="cache-editor-help">Playing on{bodies.playerSkeleton ? " (a player animation, shown on NPCs built on the player skeleton)" : ""}:</span>
+                                    {assetKind === "model" && showAssetPairUpload ? (
+                                <ItemModelPairUploader
+                                    authoring={authoring}
+                                    modelCache={modelCache}
+                                    defaultName={uploadName}
+                                    compact
+                                    onCancel={() => setShowAssetPairUpload(false)}
+                                    onUploaded={(pair: UploadedItemModelPair) => {
+                                        setStatus(`Uploaded item model pair data/models/${pair.folder}/ (drop.dat #${pair.dropAsset.id} + equip.dat #${pair.equipAsset.id})`);
+                                        setError(null);
+                                        setUploadName("");
+                                        setShowAssetPairUpload(false);
+                                        setCustomContent((current) => current + 1);
+                                        void loadAssets("model");
+                                        if (library?.kind === "model") void loadLibrary("model");
+                                        const dropPreviewId = modelCache.previewIdFor(pair.dropRef);
+                                        setAssetPreview({
+                                            label: `${pair.folder}/ (drop.dat + equip.dat)`,
+                                            ref: pair.dropRef,
+                                            previewId: dropPreviewId,
+                                            note: `Uploaded pair: drop #${pair.dropAsset.id} + equip #${pair.equipAsset.id}`,
+                                            pair: { drop: pair.dropRef, equip: pair.equipRef },
+                                        });
+                                    }}
+                                />
+                            ) : null}
+                            <span className="cache-editor-help">Playing on{bodies.playerSkeleton ? " (a player animation, shown on NPCs built on the player skeleton)" : ""}:</span>
                                     {bodies.bodies.map((body) => (
                                         <button type="button" key={body.id} className={`cache-editor-chip ${bodyId === body.id ? "is-selected" : ""}`} style={styles.tab(bodyId === body.id)} title={body.why} onClick={() => setBodyId(body.id)}>
                                             {body.name} <span className="cache-editor-mono">{body.id}</span>

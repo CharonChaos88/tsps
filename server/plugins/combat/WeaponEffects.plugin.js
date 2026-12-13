@@ -317,11 +317,12 @@ function onCombatHitResolved(event) {
       }
       case "burn": {
         if (!rollChance(effect.chance)) break;
-        pluginApi?.emitCustomEvent?.("combat:apply-burn", {
+        pluginApi?.emitCustomEvent?.("combat:burn", {
           attacker: player,
           target,
           severity: effect.severity || "normal",
           damage: effect.damage,
+          source: weapon,
         });
         break;
       }

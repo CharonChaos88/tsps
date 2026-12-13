@@ -4,10 +4,47 @@ import path from "node:path";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 import {
-    buildCustomItemJsonPayload, buildCustomNpcJsonPayload, buildItemPreviewAnimations, copyItemGameplayGroup, copyNpcGameplayGroup,
-    createBlankNpcDraft, createDefaultNpcChatheadDraft, duplicateItemDraft, duplicateNpcDraft, hydrateItemDraft,
-    hydrateItemFromCustomRow, hydrateNpcDraft, hydrateNpcFromCustomRow, pendingLibraryPaths,
+    DEFAULT_ITEM_CAMERA_2D,
+    applyItemCameraDrag,
+    applyItemCameraPan,
+    applyItemCameraZoom,
+    applyWeaponGameplayToNpcDraft,
+    buildCustomItemJsonPayload, buildCustomNpcJsonPayload, buildItemPreviewAnimations, buildRegularItemGameplayPayload,
+    copyItemGameplayGroup, copyNpcGameplayGroup, createBlankItemDraft, createBlankNpcDraft,
+    createDefaultNpcChatheadDraft, duplicateItemDraft, duplicateNpcDraft, enablePlayerAppearanceOnNpcDraft, hydrateItemDraft,
+    hydrateItemFromCustomRow, hydrateNpcDraft, hydrateNpcFromCustomRow, hydrateRegularItemDraft, pendingLibraryPaths,
 } from "../custom/cache-editor/MakerModel";
+import {
+    DEFAULT_HUMANOID_ANIMS,
+    MAKEOVER_SKIN_COLORS,
+    NPC_GEAR_PRESETS,
+    equipmentToSlotArray,
+    equippedSlotCount,
+    npcEquipmentSlotFromItem,
+    switchNpcBodyType,
+} from "../custom/npcs/CustomNpcAppearance";
+import { CustomNpcAppearanceRegistry } from "../custom/npcs/CustomNpcAppearanceRegistry";
+import { npcTypeHasModel } from "../rs/config/npctype/NpcType";
+import { CustomItemTextureRegistry } from "../custom/items/CustomItemTextureRegistry";
+import { GEAR_TEXTURE_START, isGearTextureId } from "../custom/items/GearVisualRegistry";
+import {
+    classifyItemModelPairFiles,
+    suggestPairFolderName,
+} from "../custom/cache-editor/ItemModelPairUploader";
+import {
+    CUSTOM_SPECIAL_PRESETS,
+    summarizeSpecialBuff,
+    summarizeSpecialCondition,
+} from "../custom/cache-editor/CustomSpecialAttackModel";
+import {
+    FIRE_CAPE_TEXTURE_ID,
+    applyItemTextureEffectsToModelData,
+    createEffectFromPreset,
+    isNativeCacheTextureEffect,
+    normalizeItemTextureEffect,
+    renderItemTextureEffectPixels,
+} from "../custom/items/ItemTextureEffects";
+import { Model2DRenderer } from "../ui/model/Model2DRenderer";
 import { hiddenKitPartsForEquipmentType, previewFrameCount, scanModelColors } from "../custom/cache-editor/CacheEditorPreview";
 import { base64ToInt8Array } from "../custom/cache-editor/CacheEditorModel";
 import {
@@ -960,4 +997,400 @@ test("custom NPC chathead cropping, centering, widget params, and draft serializ
     );
     assert.equal(rehydratedCustom.customChathead?.cropBack, 35);
     assert.equal(rehydratedCustom.customChathead?.zoom, 125);
+});
+
+test("per-color-slot texture effects apply cleanly to models, deduplicate atlas slots, animate in Model2DRenderer, and round-trip for regular & custom items", () => {
+    // 1. Build a 3-face model with 3 distinct color slots (100, 200, 300)
+    const md = new ModelData();
+    md.verticesCount = 9;
+    md.usedVertexCount = 9;
+    md.verticesX = new Int32Array([-32, 32, 0, -32, 32, 0, -32, 32, 0]);
+    md.verticesY = new Int32Array([-64, -64, 0, -64, -64, 0, -64, -64, 0]);
+    md.verticesZ = new Int32Array([0, 0, 0, 10, 10, 10, 20, 20, 20]);
+    md.faceCount = 3;
+    md.indices1 = new Int32Array([0, 3, 6]);
+    md.indices2 = new Int32Array([1, 4, 7]);
+    md.indices3 = new Int32Array([2, 5, 8]);
+    md.faceColors = new Uint16Array([100, 200, 300]);
+
+    const fireCapeFx = createEffectFromPreset("fire-cape", "color", 100);
+    const blueFireFx = createEffectFromPreset("blue-fire-cape", "color", 200);
+    const blueFireFxDup = createEffectFromPreset("blue-fire-cape", "color", 400);
+    assert.equal(isNativeCacheTextureEffect(fireCapeFx), true, "unmodified Fire cape cache texture uses 0 custom atlas slots");
+    assert.equal(isNativeCacheTextureEffect(blueFireFx), false, "hue-shifted Fire cape uses a dynamic atlas slot");
+
+    CustomItemTextureRegistry.clear();
+    try {
+        CustomItemTextureRegistry.replace([
+            { itemId: 4151, effects: [fireCapeFx, blueFireFx] },
+            { itemId: 50007, effects: [blueFireFxDup] },
+        ]);
+        assert.equal(CustomItemTextureRegistry.dynamicSlotCount(), 1, "identical dynamic effects across regular and custom items share 1 atlas slot");
+        assert.equal(CustomItemTextureRegistry.resolveTextureId(fireCapeFx), FIRE_CAPE_TEXTURE_ID);
+        const blueSlotId = CustomItemTextureRegistry.resolveTextureId(blueFireFx);
+        assert.ok(blueSlotId !== undefined && isGearTextureId(blueSlotId) && blueSlotId >= GEAR_TEXTURE_START);
+        assert.equal(CustomItemTextureRegistry.resolveTextureId(blueFireFxDup), blueSlotId);
+        assert.ok(CustomItemTextureRegistry.appearanceKey([4151]).includes("~itemfx"));
+        assert.equal(CustomItemTextureRegistry.appearanceKey([995]), "");
+
+        const origColors = new Uint16Array(md.faceColors);
+        const applied = CustomItemTextureRegistry.applyToModelData(4151, md, origColors, null);
+        assert.equal(applied, true);
+        assert.equal(md.faceTextures?.[0], FIRE_CAPE_TEXTURE_ID, "color slot 100 receives Fire cape texture #40");
+        assert.equal(md.faceTextures?.[1], blueSlotId, "color slot 200 receives dynamic Blue Fire cape texture");
+        assert.equal(md.faceTextures?.[2], -1, "unassigned color slot 300 remains flat-colored");
+        assert.ok(md.textureCoords && md.textureCoords[0] >= 0 && md.textureCoords[1] >= 0 && md.textureCoords[2] === -1);
+
+        // Build a lightweight TextureLoader with a vertical gradient texture #40 scrolling at animV = -2 (Fire cape)
+        const makeStripePixels = (size: number) => {
+            const arr = new Int32Array(size * size);
+            for (let y = 0; y < size; y++) {
+                const c = y < size / 2 ? 0xffff4400 : 0xff2200ff;
+                arr.fill(c | 0, y * size, (y + 1) * size);
+            }
+            return arr;
+        };
+        const mockTextureLoader: any = {
+            isSd: () => true,
+            getFrameCount: () => 1,
+            getMaterial: (id: number) => id === FIRE_CAPE_TEXTURE_ID
+                ? { animU: 0, animV: -2, alphaCutOff: 0.1, frameCount: 1, animSpeed: 2 }
+                : { animU: 0, animV: 0, alphaCutOff: 0.1, frameCount: 1, animSpeed: 0 },
+            getPixelsArgb: (_id: number, size = 128) => makeStripePixels(size),
+            getPixelsRgb: (_id: number, size = 128) => makeStripePixels(size),
+        };
+        const lit = md.light(mockTextureLoader, 64, 768, -50, -10, -50);
+        assert.ok(lit.uvs && lit.uvs.length === 18, "generates UV coordinates for color-slot textured faces");
+
+        // Verify procedural & hue-shifted cache textures render non-empty animated frames
+        const frame0 = renderItemTextureEffectPixels(blueFireFx, mockTextureLoader, 0, 32, 1);
+        const frame1 = renderItemTextureEffectPixels(blueFireFx, mockTextureLoader, 0.5, 32, 1);
+        assert.equal(frame0.length, 32 * 32);
+        assert.ok(frame0.some((px, idx) => px !== frame1[idx]), "hue-shifted Fire cape inherits scroll and animates over time");
+
+        // Verify Model2DRenderer animates Fire cape UV scrolling with textureTimeMs
+        const prevDocument = (globalThis as any).document;
+        const dom = new JSDOM("<!doctype html><html><body></body></html>");
+        (globalThis as any).document = dom.window.document;
+        try {
+            const renderer = new Model2DRenderer({} as any, {} as any, mockTextureLoader);
+            const singleFace = new ModelData();
+            singleFace.verticesCount = 3;
+            singleFace.usedVertexCount = 3;
+            singleFace.verticesX = new Int32Array([-40, 40, 0]);
+            singleFace.verticesY = new Int32Array([-40, -40, 40]);
+            singleFace.verticesZ = new Int32Array([0, 0, 0]);
+            singleFace.faceCount = 1;
+            singleFace.indices1 = new Int32Array([0]);
+            singleFace.indices2 = new Int32Array([2]);
+            singleFace.indices3 = new Int32Array([1]);
+            singleFace.faceColors = new Uint16Array([100]);
+            applyItemTextureEffectsToModelData(singleFace, [fireCapeFx], () => FIRE_CAPE_TEXTURE_ID);
+            const litCape = singleFace.light(mockTextureLoader, 64, 768, -50, -10, -50);
+            const px0: Uint8ClampedArray = (renderer as any).renderModelSoftwareToPixels(
+                litCape,
+                { id: 6570, xan2d: 0, yan2d: 0, zan2d: 0, zoom2d: 400, zoom3d: 512, offsetX2d: 0, offsetY2d: 0 },
+                64, 64, false, { centerX: 32, centerY: 32 }, false, 0,
+            );
+            const px1: Uint8ClampedArray = (renderer as any).renderModelSoftwareToPixels(
+                litCape,
+                { id: 6570, xan2d: 0, yan2d: 0, zan2d: 0, zoom2d: 400, zoom3d: 512, offsetX2d: 0, offsetY2d: 0 },
+                64, 64, false, { centerX: 32, centerY: 32 }, false, 640,
+            );
+            let nonZero = 0;
+            let changed = 0;
+            for (let i = 0; i < px0.length; i += 4) {
+                if (px0[i + 3] > 0) nonZero++;
+                if (px0[i] !== px1[i] || px0[i + 1] !== px1[i + 1] || px0[i + 2] !== px1[i + 2]) changed++;
+            }
+            assert.ok(nonZero > 20, "Fire cape triangle rasterizes visible pixels");
+            assert.ok(changed > 10, "Fire cape texture scrolls visibly between t=0ms and t=640ms in Model2DRenderer");
+        } finally {
+            (globalThis as any).document = prevDocument;
+        }
+    } finally {
+        CustomItemTextureRegistry.clear();
+    }
+
+    // 2. Round-trip textureEffects in MakerModel for BOTH Regular Items and Custom Items
+    const regDraft = hydrateRegularItemDraft(
+        6570,
+        { kind: "item", id: 6570, exists: true, name: "Fire cape", label: "Item", values: { name: "Fire cape", model: 9631, maleModel: 9638, wearPos: 1 } },
+        null,
+        { id: 6570, edited: true, textureEffects: [blueFireFx] },
+    );
+    assert.equal(regDraft.textureEffects.length, 1);
+    assert.equal(regDraft.textureEffects[0].hue, -165);
+    const regPayload = buildRegularItemGameplayPayload(regDraft);
+    assert.equal(regPayload.textureEffects.length, 1);
+
+    const customDraft = createBlankItemDraft(50099);
+    customDraft.name = "Infernal Sickle";
+    customDraft.model = { source: "cache", id: 9631 };
+    customDraft.textureEffects = [fireCapeFx, blueFireFx];
+    const duplicated = duplicateItemDraft(customDraft, 50100);
+    assert.equal(duplicated.textureEffects.length, 2);
+    const customPayload = buildCustomItemJsonPayload(customDraft);
+    assert.equal(customPayload.textureEffects.length, 2);
+    const rehydratedCustomItem = hydrateItemFromCustomRow(
+        { id: 50099, objType: customPayload.objType, itemDef: customPayload.itemDef, textureEffects: customPayload.textureEffects },
+        null,
+        null,
+        new Map(),
+    );
+    assert.equal(rehydratedCustomItem.textureEffects.length, 2);
+    assert.equal(rehydratedCustomItem.textureEffects[0].textureId, FIRE_CAPE_TEXTURE_ID);
+});
+
+test("texture colorize recolors orange Fire cape pixels vividly to any picked color and uses a dynamic atlas slot", () => {
+    const baseEffect = createEffectFromPreset("fire-cape", "color", 528);
+    assert.equal(isNativeCacheTextureEffect(baseEffect), true);
+
+    const blueColored = normalizeItemTextureEffect({
+        ...baseEffect,
+        colorize: "#1E7BFF",
+    })!;
+    assert.ok(blueColored, "normalizes colorize hex");
+    assert.equal(blueColored.colorize, "#1e7bff");
+    assert.equal(isNativeCacheTextureEffect(blueColored), false, "colorized cache texture requires dynamic atlas slot");
+
+    // Mock orange-red Fire cape texture where blue channel is 0 (multiplicative tint would fail here!)
+    const mockFireLoader: any = {
+        isSd: () => true,
+        getFrameCount: () => 1,
+        getMaterial: () => ({ animU: 0, animV: -2, alphaCutOff: 0.1, frameCount: 1, animSpeed: 2 }),
+        getPixelsArgb: (_id: number, size = 128) => {
+            const arr = new Int32Array(size * size);
+            for (let y = 0; y < size; y++) {
+                // Dark crimson at top, vivid orange in middle, bright yellow-white core at bottom
+                const c = y < size / 3 ? 0xff661400 : y < (size * 2) / 3 ? 0xfff06e00 : 0xffffe860;
+                arr.fill(c | 0, y * size, (y + 1) * size);
+            }
+            return arr;
+        },
+    };
+
+    const pixels = renderItemTextureEffectPixels(blueColored, mockFireLoader, 0, 16, 1);
+    const midPx = pixels[8 * 16 + 8] >>> 0;
+    const midR = (midPx >>> 16) & 255;
+    const midG = (midPx >>> 8) & 255;
+    const midB = midPx & 255;
+    assert.ok(midB > 180 && midB > midR * 2, `expected vivid blue midtone (got rgb ${midR},${midG},${midB})`);
+
+    const darkPx = pixels[2 * 16 + 2] >>> 0;
+    const hotPx = pixels[14 * 16 + 8] >>> 0;
+    const darkB = darkPx & 255;
+    const hotR = (hotPx >>> 16) & 255;
+    const hotB = hotPx & 255;
+    assert.ok(darkB < midB, "preserves dark shadow contrast");
+    assert.ok(hotR > midR && hotB >= midB, "preserves luminous flame core highlights");
+});
+
+test("classifyItemModelPairFiles matches drop.dat and equip.dat from multi-file picks", () => {
+    const classified = classifyItemModelPairFiles([
+        { name: "equip.dat", webkitRelativePath: "infernal-blade/equip.dat" },
+        { name: "drop.dat", webkitRelativePath: "infernal-blade/drop.dat" },
+        { name: "readme.txt", webkitRelativePath: "infernal-blade/readme.txt" },
+    ]);
+    assert.equal(classified.drop?.name, "drop.dat");
+    assert.equal(classified.equip?.name, "equip.dat");
+    assert.equal(classified.folderHint, "infernal-blade");
+    assert.equal(classified.unmatched.length, 0);
+
+    const alt = classifyItemModelPairFiles([
+        { name: "katana_inv.dat" },
+        { name: "katana_worn.dat" },
+    ]);
+    assert.equal(alt.drop?.name, "katana_inv.dat");
+    assert.equal(alt.equip?.name, "katana_worn.dat");
+
+    assert.equal(suggestPairFolderName("Infernal Blade!"), "infernal-blade");
+    assert.equal(suggestPairFolderName("", "Void_Katana"), "void-katana");
+});
+
+test("customizable special attacks round-trip through MakerModel and support animation templates + overrides", () => {
+    const preset = CUSTOM_SPECIAL_PRESETS.find((p) => p.id === "executioner")!;
+    const draft = createBlankItemDraft(50077);
+    draft.name = "Executioner Greataxe";
+    draft.equipmentType = "WEAPON";
+    draft.model = { source: "cache", id: 9631 };
+    draft.specialFrom = 11802; // Armadyl godsword animation template
+    draft.specialEnergy = preset.energy;
+    draft.specialCustom = { ...preset.config, animationId: 7644, graphicId: 1211, graphicHeight: 100 };
+
+    const payload = buildCustomItemJsonPayload(draft);
+    assert.equal(payload.specialAttack?.from, 11802);
+    assert.equal(payload.specialAttack?.energy, 50);
+    assert.equal(payload.specialAttack?.custom?.name, "Executioner Strike");
+    assert.equal(payload.specialAttack?.custom?.conditions.length, 1);
+    assert.equal(payload.specialAttack?.custom?.buffs.length, 2);
+
+    const rehydrated = hydrateItemFromCustomRow(
+        { id: 50077, objType: payload.objType, itemDef: payload.itemDef, specialAttack: payload.specialAttack },
+        null,
+        null,
+        new Map(),
+    );
+    assert.equal(rehydrated.specialFrom, 11802);
+    assert.equal(rehydrated.specialCustom?.name, "Executioner Strike");
+    assert.equal(rehydrated.specialCustom?.conditions[0].type, "target_hp_percent");
+
+    const dup = duplicateItemDraft(rehydrated, 50078);
+    assert.equal(dup.specialCustom?.name, "Executioner Strike");
+    assert.notEqual(dup.specialCustom, rehydrated.specialCustom);
+
+    // Regular items also round-trip custom specialAttack through item-gameplay payload
+    const regDraft = hydrateRegularItemDraft(
+        4151,
+        { kind: "item", id: 4151, exists: true, name: "Abyssal whip", label: "Item", values: { name: "Abyssal whip", model: 5412, wearPos: 3 } },
+        null,
+        { id: 4151, edited: true, specialAttack: payload.specialAttack },
+    );
+    assert.equal(regDraft.specialCustom?.name, "Executioner Strike");
+    assert.equal(buildRegularItemGameplayPayload(regDraft).specialAttack?.custom?.name, "Executioner Strike");
+
+    // Preview animations respect custom overrides and fall back cleanly to template weapon
+    const previewOpts = buildItemPreviewAnimations(draft, {}, {
+        id: 11802, name: "Armadyl godsword", specialId: "armadyl_godsword", energy: 50,
+        animationId: 7644, graphicId: 1211, graphicHeight: 100,
+    });
+    const specOpt = previewOpts.find((o) => o.key === "special");
+    assert.equal(specOpt?.sequenceId, 7644);
+    assert.equal(specOpt?.spotAnimId, 1211);
+    assert.match(summarizeSpecialCondition(preset.config.conditions[0]), /target HP ≤ 35% → \+35% dmg/);
+    assert.match(summarizeSpecialBuff(preset.config.buffs[0]), /On kill: Refund 50% special energy/);
+});
+
+test("drop inventory preview drag, roll, zoom, and pan update OSRS 2D server display camera fields", () => {
+    const start = { ...DEFAULT_ITEM_CAMERA_2D };
+
+    // Left-drag rotates yan2d (horizontal) and xan2d (vertical) in 0..2047 units
+    const rotated = applyItemCameraDrag(start, 45, -30, false);
+    assert.ok(rotated.yan2d > 0 && rotated.yan2d < 2048);
+    assert.ok(rotated.xan2d > 1500 && rotated.xan2d < 2048, "negative pitch wraps modulo 2048");
+    assert.equal(rotated.zan2d, 0);
+
+    // Shift+drag adjusts zan2d (roll) only
+    const rolled = applyItemCameraDrag(rotated, 30, 20, true);
+    assert.ok(rolled.zan2d > 0 && rolled.zan2d < 2048);
+    assert.equal(rolled.xan2d, rotated.xan2d);
+    assert.equal(rolled.yan2d, rotated.yan2d);
+
+    // Zoom in reduces zoom2d; zoom out increases zoom2d (clamped 100..20000)
+    const zoomedIn = applyItemCameraZoom(rolled, 0.8);
+    assert.equal(zoomedIn.zoom2d, 1600);
+    const zoomedOut = applyItemCameraZoom(rolled, 1.5);
+    assert.equal(zoomedOut.zoom2d, 3000);
+    assert.equal(applyItemCameraZoom(rolled, 0.001).zoom2d, 100);
+    assert.equal(applyItemCameraZoom(rolled, 100).zoom2d, 20000);
+
+    // Pan shifts offsetX2d / offsetY2d proportionally
+    const panned = applyItemCameraPan(zoomedIn, 40, -25, 240);
+    assert.ok(panned.offsetX2d > 0);
+    assert.ok(panned.offsetY2d < 0);
+
+    // Verify updated camera dimensions flow directly into the server save payload (custom-items.json)
+    const draft = createBlankItemDraft(50091);
+    draft.name = "Angled Sword";
+    draft.model = { source: "cache", id: 9631 };
+    Object.assign(draft, panned);
+    const saved = buildCustomItemJsonPayload(draft);
+    assert.equal(saved.objType.zoom2d, panned.zoom2d);
+    assert.equal(saved.objType.xan2d, panned.xan2d);
+    assert.equal(saved.objType.yan2d, panned.yan2d);
+    assert.equal(saved.objType.zan2d, panned.zan2d);
+    assert.equal(saved.objType.offsetX2d, panned.offsetX2d);
+    assert.equal(saved.objType.offsetY2d, panned.offsetY2d);
+});
+
+test("NPC Maker supports player-geared NPCs with weapons, armour, appearance colors, weapon animation sync, and registry recognition", () => {
+    // 1. Enabling player gear mode seeds default humanoid animations and allows saving without raw modelIds
+    let draft = createBlankNpcDraft(50095);
+    draft.name = "Arena Champion";
+    draft = enablePlayerAppearanceOnNpcDraft(draft, "male");
+    assert.ok(draft.playerAppearance);
+    assert.equal(draft.idleSeqId, DEFAULT_HUMANOID_ANIMS.idleSeqId);
+    assert.equal(draft.walkSeqId, DEFAULT_HUMANOID_ANIMS.walkSeqId);
+    assert.equal(draft.deathAnim, DEFAULT_HUMANOID_ANIMS.deathAnim);
+
+    // 2. Equip a full starter preset plus a custom weapon >= 50000 and Makeover Mage looks (pronouns + Halloween skin)
+    const fighter = NPC_GEAR_PRESETS.find((p) => p.id === "melee_fighter")!;
+    draft.playerAppearance = {
+        gender: "female",
+        pronouns: 2,
+        kits: [45, -1, 56, 61, 67, 70, 79],
+        colors: [4, 2, 1, 0, 10],
+        equipment: { ...fighter.equipment, weapon: 50042 },
+    };
+    assert.equal(equippedSlotCount(draft.playerAppearance), 9);
+    assert.equal(MAKEOVER_SKIN_COLORS.length, 13, "covers all 13 Makeover Mage natural + Halloween/special skin tones");
+
+    // 2b. Switching Body Type A <-> B remaps matching Makeover styles and preserves gear & pronouns
+    const remapped = switchNpcBodyType(draft.playerAppearance, "male", {
+        hair: [{ index: 0, name: "Afro", kitA: 120, kitB: 45 }],
+        torso: [{ index: 0, name: "Tunic", kitA: 18, kitB: 56 }],
+    });
+    assert.equal(remapped.gender, "male");
+    assert.equal(remapped.pronouns, 2);
+    assert.equal(remapped.kits[0], 120, "preserves matching Hairstyle across Body Type B -> A");
+    assert.equal(remapped.kits[2], 18, "preserves matching Top across Body Type B -> A");
+    assert.equal(remapped.equipment.weapon, 50042, "keeps equipped gear intact");
+
+    // 3. Equipment slot mapping + 14-slot array for PlayerModelLoader
+    const slots = equipmentToSlotArray(draft.playerAppearance.equipment);
+    assert.equal(slots.length, 14);
+    assert.equal(slots[0], 10828); // Head
+    assert.equal(slots[1], 6570);  // Cape
+    assert.equal(slots[3], 50042); // Custom weapon
+    assert.equal(slots[5], 12954); // Shield
+    assert.equal(npcEquipmentSlotFromItem(3, "WEAPON"), "weapon");
+    assert.equal(npcEquipmentSlotFromItem(4, "PLATEBODY"), "body");
+    assert.equal(npcEquipmentSlotFromItem(12, "RING"), null);
+
+    // 4. Syncing weapon gameplay applies ranged/magic/melee animations, speed, and style
+    draft = applyWeaponGameplayToNpcDraft(draft, {
+        weaponInterface: "BOW",
+        attackSpeed: 5,
+        animations: {
+            stand: 808,
+            walk: 819,
+            run: 824,
+            block: 424,
+            attacks: [{ label: "Shoot", sequenceId: 426 }],
+        },
+    });
+    assert.equal(draft.attackType, "RANGED");
+    assert.equal(draft.attackSpeed, 5);
+    assert.equal(draft.attackAnim, 426);
+
+    // 5. Save payload + re-hydration + duplication preserve playerAppearance even with empty modelIds
+    const payload = buildCustomNpcJsonPayload(draft);
+    assert.deepEqual(payload.npcType.modelIds, []);
+    assert.equal(payload.playerAppearance?.gender, "female");
+    assert.equal(payload.playerAppearance?.equipment.weapon, 50042);
+
+    const hydrated = hydrateNpcFromCustomRow(
+        {
+            id: payload.id,
+            npcType: payload.npcType,
+            npcDef: payload.npcDef,
+            playerAppearance: payload.playerAppearance ?? undefined,
+        },
+        null,
+        null,
+        new Map(),
+    );
+    assert.deepEqual(hydrated.playerAppearance, payload.playerAppearance);
+
+    const cloned = duplicateNpcDraft(hydrated, 50096);
+    assert.deepEqual(cloned.playerAppearance, hydrated.playerAppearance);
+    cloned.playerAppearance!.equipment.head = 26382;
+    assert.equal(hydrated.playerAppearance!.equipment.head, 10828, "duplicate must deep-clone playerAppearance");
+
+    // 6. CustomNpcAppearanceRegistry integrates with npcTypeHasModel so empty modelIds still render & raycast
+    CustomNpcAppearanceRegistry.clear();
+    assert.equal(npcTypeHasModel({ id: 50095, modelIds: [] }), false);
+    CustomNpcAppearanceRegistry.set(50095, payload.playerAppearance!);
+    assert.equal(npcTypeHasModel({ id: 50095, modelIds: [] }), true);
+    CustomNpcAppearanceRegistry.clear();
 });

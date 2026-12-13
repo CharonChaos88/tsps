@@ -304,7 +304,7 @@ test("the read-only content endpoints serve what the MCP tools serve", () => {
   assert.equal(Catalog.name, "CacheEditorCatalog");
   const api = { core, registerContentEndpoint: (name, handler) => endpoints.set(name, handler), onServerStartup: () => {}, onPlayerLogin: () => {} };
   Catalog.register(api);
-  assert.deepEqual([...endpoints.keys()].sort(), ["cache-assets", "cache-custom-models", "cache-editor-tools", "cache-fields", "cache-gameplay", "cache-inspect", "cache-kinds", "cache-npc-drops", "cache-search", "cache-shop-lookup", "cache-shops", "cache-special-weapons", "cache-used-by", "custom-npcs"]);
+  assert.deepEqual([...endpoints.keys()].sort(), ["cache-assets", "cache-custom-definitions", "cache-custom-models", "cache-editor-tools", "cache-fields", "cache-gameplay", "cache-inspect", "cache-kinds", "cache-makeover-styles", "cache-npc-drops", "cache-search", "cache-shop-lookup", "cache-shops", "cache-special-weapons", "cache-used-by", "custom-item-textures", "custom-npc-appearances", "custom-npcs"]);
 
   const kinds = endpoints.get("cache-kinds")(new URLSearchParams(), []);
   assert.ok(kinds.kinds.some((entry) => entry.kind === "loc" && entry.count > 1000));
@@ -1653,6 +1653,8 @@ test("NPC drop editor authoring routes save, detach, and reset custom and regula
     assert.equal(regularView.body.tableId, "goblin");
     assert.equal(regularView.body.sharedByNpcs.length, 1);
     assert.equal(regularView.body.sharedByNpcs[0].id, 3029);
+    assert.ok(Array.isArray(regularView.body.preview?.modelIds) && regularView.body.preview.modelIds.length > 0, "returns NPC modelIds for 3D showcase");
+    assert.ok(Number.isInteger(regularView.body.preview?.animations?.idle), "returns NPC animation metadata for showcase");
 
     const detachSave = await call("/npc-drops", {
       revision: saveCustom.body.revision,
@@ -1790,5 +1792,562 @@ test("custom chathead creator saves, validates, aggregates and removes chatheads
     assert.deepEqual(CustomFiles.allNpcChatheads(root).map((row) => row.npcId), [50010]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("item texture effects save, validate, aggregate and clear cleanly for both regular and custom items", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const CustomFiles = require("../plugins/tools/cache-editor/CustomFiles.CacheEditor.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cache-editor-item-texfx-"));
+  fs.mkdirSync(path.join(root, "data", "definitions"), { recursive: true });
+  fs.mkdirSync(path.join(root, "data", "models"), { recursive: true });
+  try {
+    // 1. Regular item #4151 (Abyssal whip) saves per-color-slot texture effects into item-gameplay.json
+    const regSaved = CustomFiles.saveRegularItemGameplay(core, root, {
+      item: {
+        id: 4151,
+        textureEffects: [
+          { target: "color", slot: 528, source: "cache", textureId: 40, projection: "box", preset: "fire-cape" },
+          {
+            target: "color",
+            slot: 1024,
+            source: "pattern",
+            pattern: "flame",
+            colours: ["#100820", "#4488ff", "#d8f4ff"],
+            scroll: [0, -0.45],
+            projection: "box",
+          },
+        ],
+      },
+    });
+    assert.equal(regSaved.saved.textureEffects.length, 2);
+    assert.equal(regSaved.edited.find((e) => e.id === 4151)?.textureEffectsCount, 2);
+
+    // 2. Rejects duplicate color slot entries
+    assert.throws(() => CustomFiles.saveRegularItemGameplay(core, root, {
+      item: {
+        id: 4151,
+        textureEffects: [
+          { target: "color", slot: 528, source: "cache", textureId: 40 },
+          { target: "color", slot: 528, source: "cache", textureId: 59 },
+        ],
+      },
+    }), /duplicate textureEffect/);
+
+    // 3. Custom item #50020 saves texture effects directly on its custom-items.json row
+    const customSaved = CustomFiles.saveItem(core, root, {
+      item: {
+        id: 50020,
+        baseItemId: 4151,
+        objType: { name: "Infernal whip", model: 5412 },
+        textureEffects: [
+          { target: "color", slot: 528, source: "cache", textureId: 59, hue: -120, projection: "box" },
+        ],
+      },
+    });
+    assert.equal(customSaved.saved.textureEffects.length, 1);
+    assert.equal(customSaved.saved.textureEffects[0].textureId, 59);
+    assert.equal(customSaved.saved.textureEffects[0].hue, -120);
+
+    // 4. allItemTextureEffects aggregates BOTH regular and custom items for client login/live sync
+    const all = CustomFiles.allItemTextureEffects(root);
+    assert.deepEqual(all.map((row) => row.itemId), [4151, 50020]);
+    assert.equal(all[0].effects.length, 2);
+    assert.equal(all[1].effects.length, 1);
+
+    // 5. Passing textureEffects: [] clears saved effects cleanly
+    const regCleared = CustomFiles.saveRegularItemGameplay(core, root, {
+      item: { id: 4151, textureEffects: [] },
+    });
+    assert.equal(regCleared.saved.textureEffects, undefined);
+    assert.deepEqual(CustomFiles.allItemTextureEffects(root).map((row) => row.itemId), [50020]);
+
+    // 6. colorize field validates #rrggbb and persists cleanly on both regular and custom items
+    const colorizedSave = CustomFiles.saveRegularItemGameplay(core, root, {
+      item: {
+        id: 6570,
+        textureEffects: [
+          { target: "texture", slot: 40, source: "cache", textureId: 40, projection: "existing", colorize: "#1E7BFF" },
+        ],
+      },
+    });
+    assert.equal(colorizedSave.saved.textureEffects[0].colorize, "#1e7bff");
+    assert.throws(() => CustomFiles.saveRegularItemGameplay(core, root, {
+      item: {
+        id: 6570,
+        textureEffects: [
+          { target: "texture", slot: 40, source: "cache", textureId: 40, colorize: "not-a-color" },
+        ],
+      },
+    }), /colorize must be a #rrggbb/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("paired item model upload requires both drop.dat and equip.dat, stores under data/models/<folder>/ and registers both assets", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const http = require("node:http");
+  const Assets = require("../plugins/tools/cache-editor/Assets.CacheEditor.cjs");
+  const Authoring = require("../plugins/tools/cache-editor/Authoring.CacheEditor.plugin.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cache-editor-model-pair-"));
+  fs.mkdirSync(path.join(root, "data", "models"), { recursive: true });
+  fs.mkdirSync(path.join(root, "data", "assets"), { recursive: true });
+  fs.mkdirSync(path.join(root, "data", "definitions"), { recursive: true });
+
+  // Build two distinct valid cache model byte buffers (ending with 0xff 0xff version trailer, >= 18 bytes)
+  const dropBytes = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0xff, 0xff]);
+  const equipBytes = Buffer.from([21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 0xff, 0xfe]);
+  const { handle } = Authoring.createAuthoring(core, root);
+  const server = http.createServer(handle);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const origin = `http://localhost:${process.env.PORT || 3000}`;
+
+  const postPair = (body) => new Promise((resolve, reject) => {
+    const raw = JSON.stringify(body);
+    const req = http.request({
+      host: "127.0.0.1",
+      port,
+      path: "/assets/item-model-pair",
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(raw) },
+    }, (res) => {
+      let text = "";
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(text || "{}") }));
+    });
+    req.on("error", reject);
+    req.end(raw);
+  });
+
+  try {
+    // 1. Rejects when equip.dat or drop.dat is missing
+    const missingEquip = await postPair({ name: "infernal-blade", dropData: dropBytes.toString("base64") });
+    assert.equal(missingEquip.status, 400);
+    assert.match(missingEquip.body.error, /Both drop\.dat and equip\.dat are required/);
+
+    const missingDrop = await postPair({ name: "infernal-blade", equipData: equipBytes.toString("base64") });
+    assert.equal(missingDrop.status, 400);
+    assert.match(missingDrop.body.error, /Both drop\.dat and equip\.dat are required/);
+
+    // 2. Rejects invalid model bytes without leaving partial files behind
+    const badEquip = await postPair({
+      name: "broken-blade",
+      dropData: dropBytes.toString("base64"),
+      equipData: Buffer.from("not-a-model").toString("base64"),
+    });
+    assert.equal(badEquip.status, 400);
+    assert.match(badEquip.body.error, /equip\.dat is not a cache model/);
+    assert.equal(fs.existsSync(path.join(root, "data", "models", "broken-blade")), false);
+
+    // 3. Succeeds with both drop.dat and equip.dat
+    const ok = await postPair({
+      name: "Infernal Blade",
+      dropData: dropBytes.toString("base64"),
+      equipData: equipBytes.toString("base64"),
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.folder, "infernal-blade");
+    assert.equal(ok.body.dropPath, "infernal-blade/drop.dat");
+    assert.equal(ok.body.equipPath, "infernal-blade/equip.dat");
+    assert.ok(ok.body.dropAsset.id >= 1000000);
+    assert.ok(ok.body.equipAsset.id >= 1000000);
+    assert.notEqual(ok.body.dropAsset.id, ok.body.equipAsset.id);
+    assert.equal(fs.existsSync(path.join(root, "data", "models", "infernal-blade", "drop.dat")), true);
+    assert.equal(fs.existsSync(path.join(root, "data", "models", "infernal-blade", "equip.dat")), true);
+
+    // 4. Appears in Asset Library and uploaded assets list
+    const libEntries = Assets.library(root, "model");
+    assert.ok(libEntries.some((e) => e.path === "infernal-blade/drop.dat" && e.stored === ok.body.dropAsset.id));
+    assert.ok(libEntries.some((e) => e.path === "infernal-blade/equip.dat" && e.stored === ok.body.equipAsset.id));
+
+    // 5. Rejects overwrite without overwrite:true (409 EXISTS) and allows overwrite:true
+    const conflict = await postPair({
+      name: "infernal-blade",
+      dropData: dropBytes.toString("base64"),
+      equipData: equipBytes.toString("base64"),
+    });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.code, "EXISTS");
+
+    const overwritten = await postPair({
+      name: "infernal-blade",
+      dropData: dropBytes.toString("base64"),
+      equipData: equipBytes.toString("base64"),
+      overwrite: true,
+    });
+    assert.equal(overwritten.status, 200);
+  } finally {
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("customizable special attacks validate, persist for custom & regular items, enforce conditions, and execute buffs & timed auras", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const CustomFiles = require("../plugins/tools/cache-editor/CustomFiles.CacheEditor.cjs");
+  const CustomSpecials = require("../plugins/combat/CustomSpecialAttacks.plugin.js");
+  const { CombatSpecial } = require("../dist/game/content/combat/CombatSpecial");
+  const { Skill } = require("../dist/game/model/Skill");
+  const { CombatType } = require("../dist/game/content/combat/CombatType");
+  const { CombatMethod } = require("../dist/game/content/combat/method/CombatMethod");
+  const { MeleeCombatMethod } = require("../dist/game/content/combat/method/impl/MeleeCombatMethod");
+  const { Animation } = require("../dist/game/model/Animation");
+  const { Graphic } = require("../dist/game/model/Graphic");
+  const { HitDamage } = require("../dist/game/content/combat/hit/HitDamage");
+  const { HitMask } = require("../dist/game/content/combat/hit/HitMask");
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cache-editor-custom-spec-"));
+  fs.mkdirSync(path.join(root, "data", "definitions"), { recursive: true });
+  fs.mkdirSync(path.join(root, "data", "models"), { recursive: true });
+
+  let cycle = 100;
+  const mockCore = {
+    ...core,
+    CombatSpecial,
+    Skill,
+    CombatType,
+    CombatMethod,
+    MeleeCombatMethod,
+    Animation,
+    Graphic,
+    HitDamage,
+    HitMask,
+    Equipment: { WEAPON_SLOT: 3 },
+    World: { getProcessCycle: () => cycle, getPlayers: () => [] },
+    CombatFactory: {
+      poisonEntity() {},
+      freeze() {},
+      disableProtectionPrayers() {},
+    },
+  };
+  const emitted = [];
+  CustomSpecials._test.init({
+    core: mockCore,
+    emitCustomEvent(name, payload) { emitted.push([name, payload]); },
+  });
+
+  const sampleCustomSpecial = {
+    from: 11802, // Armadyl godsword animation template
+    energy: 35,
+    custom: {
+      name: "Executioner Fury",
+      shout: "Fall!",
+      style: "melee",
+      hitCount: 2,
+      accuracyMultiplier: 1.5,
+      damageMultiplier: 1.2,
+      guaranteedHit: true,
+      conditions: [
+        { type: "self_hp_percent", mode: "require", comparator: "below", threshold: 80, failMessage: "Need <80% HP!" },
+        { type: "target_hp_percent", mode: "bonus", comparator: "below", threshold: 50, bonusDamagePercent: 25, bonusAccuracyPercent: 20 },
+      ],
+      buffs: [
+        { type: "temp_combat_buff", trigger: "on_cast", chance: 100, durationTicks: 20, damagePercent: 20, accuracyPercent: 10, damageReductionPercent: 25 },
+        { type: "stat_boost", trigger: "on_cast", chance: 100, skill: "STRENGTH", flat: 8, percent: 10 },
+        { type: "heal", trigger: "on_hit", chance: 100, flat: 4, damagePercent: 50 },
+        { type: "special_refund", trigger: "on_kill", chance: 100, percent: 50, onlyWhenConditionsMet: true },
+      ],
+    },
+  };
+
+  try {
+    // 1. Saves cleanly on both custom items and regular items
+    const savedCustom = CustomFiles.saveItem(core, root, {
+      item: {
+        id: 50088,
+        baseItemId: 4151,
+        objType: { name: "Executioner blade", model: 5412 },
+        specialAttack: sampleCustomSpecial,
+      },
+    });
+    assert.equal(savedCustom.saved.specialAttack.from, 11802);
+    assert.equal(savedCustom.saved.specialAttack.energy, 35);
+    assert.equal(savedCustom.saved.specialAttack.custom.conditions.length, 2);
+    assert.equal(savedCustom.saved.specialAttack.custom.buffs.length, 4);
+
+    const savedRegular = CustomFiles.saveRegularItemGameplay(core, root, {
+      item: { id: 4151, specialAttack: sampleCustomSpecial },
+    });
+    assert.equal(savedRegular.saved.specialAttack.custom.name, "Executioner Fury");
+
+    // 2. Rejects invalid custom special configs and >5 conditions / >5 buffs
+    assert.throws(() => CustomFiles.saveRegularItemGameplay(core, root, {
+      item: { id: 4151, specialAttack: { energy: 50, custom: { style: "laser", hitCount: 1, accuracyMultiplier: 1, damageMultiplier: 1, conditions: [], buffs: [] } } },
+    }), /invalid specialAttack\.custom\.style/);
+    assert.throws(() => CustomFiles.saveRegularItemGameplay(core, root, {
+      item: {
+        id: 4151,
+        specialAttack: {
+          energy: 50,
+          custom: {
+            style: "melee",
+            hitCount: 1,
+            accuracyMultiplier: 1,
+            damageMultiplier: 1,
+            conditions: Array.from({ length: 6 }, () => ({ type: "in_multi_combat", mode: "bonus", bonusDamagePercent: 5 })),
+            buffs: [],
+          },
+        },
+      },
+    }), /conditions must have at most 5/);
+    assert.throws(() => CustomFiles.saveRegularItemGameplay(core, root, {
+      item: {
+        id: 4151,
+        specialAttack: {
+          energy: 50,
+          custom: {
+            style: "melee",
+            hitCount: 1,
+            accuracyMultiplier: 1,
+            damageMultiplier: 1,
+            conditions: [],
+            buffs: Array.from({ length: 6 }, () => ({ type: "special_refund", trigger: "on_kill", chance: 100, percent: 10 })),
+          },
+        },
+      },
+    }), /buffs must have at most 5/);
+
+    // 3. Registers live CombatSpecial and evaluates conditions + buffs + timed combat aura
+    assert.equal(CustomSpecials._test.registerItemSpecial(50088, sampleCustomSpecial), true);
+    const registered = CombatSpecial.getForWeaponId(50088);
+    assert.ok(registered, "registered custom special on CombatSpecial");
+    assert.equal(registered.getDrainAmountForWeaponId(50088), 35);
+
+    const levels = new Map([[Skill.HITPOINTS, 90], [Skill.STRENGTH, 99], [Skill.PRAYER, 70]]);
+    const maxLevels = new Map([[Skill.HITPOINTS, 99], [Skill.STRENGTH, 99], [Skill.PRAYER, 99]]);
+    let specPct = 100;
+    const messages = [];
+    const target = {
+      isNpc: () => true,
+      isPlayer: () => false,
+      getHitpoints: () => 40,
+      getAsNpc: () => ({ getCurrentDefinition: () => ({ getHitpoints: () => 100, hasAttribute: () => false }) }),
+    };
+    const player = {
+      isPlayer: () => true,
+      getAsPlayer() { return this; },
+      getSkillManager: () => ({
+        getCurrentLevel: (s) => levels.get(s) ?? 99,
+        getMaxLevel: (s) => maxLevels.get(s) ?? 99,
+        setCurrentLevels: (s, v) => levels.set(s, v),
+        increaseCurrentLevel: (s, d, cap) => levels.set(s, Math.min(cap, (levels.get(s) ?? 0) + d)),
+      }),
+      getCombat: () => ({ getTarget: () => target }),
+      getEquipment: () => ({ get: () => ({ getId: () => 50088 }) }),
+      getSpecialPercentage: () => specPct,
+      setSpecialPercentage: (v) => { specPct = v; },
+      decrementSpecialPercentage: (v) => { specPct = Math.max(0, specPct - v); },
+      isRecoveringSpecialAttack: () => true,
+      setSpecialActivated() {},
+      isSpecialActivated: () => true,
+      getCombatSpecial: () => registered,
+      performAnimation() {},
+      performGraphic() {},
+      forceChat() {},
+      sendMessage: (m) => messages.push(m),
+      getPacketSender: () => ({ updateSpecialAttackOrb() {}, sendSpecialAttackState() {} }),
+      getWeapon: () => null,
+    };
+
+    // Require condition fails at 90/99 HP (91% > 80%)
+    const disabledEvt = { player, specialAttackId: "custom_special_50088", disabled: null };
+    CustomSpecials._test.onSpecialAttackDisabled(disabledEvt);
+    assert.equal(disabledEvt.disabled, "Need <80% HP!");
+
+    // Drop HP to 60/99 (61% <= 80%): requirement passes!
+    levels.set(Skill.HITPOINTS, 60);
+    const allowedEvt = { player, specialAttackId: "custom_special_50088", disabled: null };
+    CustomSpecials._test.onSpecialAttackDisabled(allowedEvt);
+    assert.equal(allowedEvt.disabled, null);
+
+    // Bonus condition (target 40/100 HP <= 50%) boosts traitsFor multipliers (+25% dmg, +20% acc)
+    const traits = registered.getTraitsFor(player);
+    assert.equal(traits.hitCount, 2);
+    assert.equal(traits.guaranteedHit, true);
+    assert.equal(traits.damageMultiplier, 1.5); // 1.2 * 1.25
+    assert.equal(traits.accuracyMultiplier, 1.8); // 1.5 * 1.20
+
+    // Cast triggers drain (35%), strength boost (+8 + 9 = +17 -> 116), and timed aura (+20% dmg, 25% DR for 20 ticks)
+    registered.getCombatMethod().start(player, target);
+    assert.equal(specPct, 65);
+    assert.equal(levels.get(Skill.STRENGTH), 116);
+    assert.equal(CustomSpecials._test.applyTimedOffenseModifier(player, 100, "damagePercent"), 120);
+    const incoming = new HitDamage(40, HitMask.RED);
+    CustomSpecials._test.applyTimedIncomingDamageReduction(player, incoming);
+    assert.equal(incoming.getDamage(), 30, "25% damage reduction aura cuts 40 incoming damage to 30");
+
+    // On-hit heals (4 + 50% of 20 = 14 HP -> 74), and on-kill refunds 50% spec (65 -> 100) when bonus conditions met
+    const deadTarget = { ...target, getHitpoints: () => 0 };
+    registered.getCombatMethod().handleAfterHitEffects({
+      getAttacker: () => player,
+      getTarget: () => deadTarget,
+      getTotalDamage: () => 20,
+    });
+    assert.equal(levels.get(Skill.HITPOINTS), 74);
+    assert.equal(specPct, 100, "on_kill special_refund restored energy");
+
+    // Timed buff expires after durationTicks (cycle 100 + 20 = 120)
+    cycle = 125;
+    assert.equal(CustomSpecials._test.applyTimedOffenseModifier(player, 100, "damagePercent"), 100);
+  } finally {
+    CustomSpecials._test.unregisterItemSpecial(50088);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CustomFiles saves, validates, and syncs player-geared custom NPCs in custom-npcs.json", () => {
+  const CustomFiles = require("../plugins/tools/cache-editor/CustomFiles.CacheEditor.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsps-npc-gear-"));
+  const core = {
+    CacheDefinitions: {
+      getBaseCounts: () => ({ npcs: 20000, items: 35000, locs: 60000 }),
+      getCounts: () => ({ npcs: 20000, items: 35000, locs: 60000 }),
+      getCustomDefinitionOwner: () => undefined,
+      hasDefinition: () => true,
+      registerCustomDefinitions: (rows) => rows.length,
+    },
+  };
+  try {
+    // 1. Save a player-geared NPC with empty modelIds and full equipment (cache + custom item IDs)
+    const saved = CustomFiles.saveNpc(core, root, {
+      npc: {
+        id: 50095,
+        npcType: {
+          name: "Shadow Duelist",
+          modelIds: [],
+          idleSeqId: 808,
+          walkSeqId: 819,
+          runSeqId: 824,
+          combatLevel: 126,
+          hitpoints: 200,
+          actions: [null, "Attack", null, null, null],
+        },
+        npcDef: {
+          maxHit: 28,
+          attackType: "MELEE",
+          attackSpeed: 4,
+          attackAnim: 1658,
+          blockAnim: 424,
+          deathAnim: 836,
+        },
+        playerAppearance: {
+          gender: "male",
+          pronouns: 2,
+          kits: [0, 10, 18, 26, 33, 36, 42],
+          colors: [3, 1, 2, 0, 9],
+          equipment: {
+            head: 26382,
+            cape: 21295,
+            amulet: 19553,
+            weapon: 50042,
+            body: 26384,
+            shield: 12954,
+            legs: 26386,
+            gloves: 22981,
+            boots: 13239,
+          },
+        },
+      },
+    });
+    assert.equal(saved.saved.id, 50095);
+    assert.deepEqual(saved.saved.npcType.modelIds, []);
+    assert.equal(saved.saved.playerAppearance.gender, "male");
+    assert.equal(saved.saved.playerAppearance.pronouns, 2);
+    assert.equal(saved.saved.playerAppearance.colors[4], 9, "supports Halloween/special Makeover Mage skin colours");
+    assert.equal(saved.saved.playerAppearance.equipment.weapon, 50042);
+
+    // 2. allNpcAppearances exposes the saved loadout for client login & live sync
+    const synced = CustomFiles.allNpcAppearances(root);
+    assert.equal(synced.length, 1);
+    assert.equal(synced[0].npcId, 50095);
+    assert.equal(synced[0].pronouns, 2);
+    assert.equal(synced[0].equipment.cape, 21295);
+
+    // 3. Rejects invalid gender, pronouns, or unknown equipment slots
+    assert.throws(
+      () => CustomFiles.saveNpc(core, root, {
+        npc: {
+          id: 50096,
+          npcType: { name: "Bad Pronouns", modelIds: [] },
+          playerAppearance: { gender: "male", pronouns: 5, kits: [], colors: [], equipment: {} },
+        },
+      }),
+      /pronouns must be 0, 1, or 2/,
+    );
+    assert.throws(
+      () => CustomFiles.saveNpc(core, root, {
+        npc: {
+          id: 50096,
+          npcType: { name: "Bad Gender", modelIds: [] },
+          playerAppearance: { gender: "robot", kits: [], colors: [], equipment: {} },
+        },
+      }),
+      /gender must be "male" or "female"/,
+    );
+    assert.throws(
+      () => CustomFiles.saveNpc(core, root, {
+        npc: {
+          id: 50096,
+          npcType: { name: "Bad Slot", modelIds: [] },
+          playerAppearance: { gender: "male", kits: [], colors: [], equipment: { wings: 4151 } },
+        },
+      }),
+      /unknown equipment slot/,
+    );
+
+    // 4. Removing the custom NPC clears it from allNpcAppearances
+    CustomFiles.saveNpc(core, root, { removeId: 50095 });
+    assert.deepEqual(CustomFiles.allNpcAppearances(root), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cache-makeover-styles endpoint serves all 7 named OSRS Makeover Mage / Salon / Thessalia categories", () => {
+  const endpoints = new Map();
+  Catalog.register({
+    core: { CacheDefinitions },
+    registerContentEndpoint: (name, handler) => endpoints.set(name, handler),
+    onServerStartup: () => {},
+    onPlayerLogin: () => {},
+  });
+  const result = endpoints.get("cache-makeover-styles")(new URLSearchParams());
+  assert.ok(result?.categories);
+  for (const key of ["hair", "facialHair", "torso", "arms", "hands", "legs", "shoes"]) {
+    assert.ok(Array.isArray(result.categories[key]) && result.categories[key].length > 0, `${key} has styles`);
+  }
+  assert.ok(result.categories.hair.length >= 40, "hair includes full Makeover/Hairdresser catalogue");
+  assert.ok(result.categories.hair.some((s) => s.name === "Afro" && s.kitA >= 0 && s.kitB >= 0));
+});
+
+test("cache-custom-definitions endpoint merges plugin definitions and live custom-npcs.json rows", () => {
+  const CustomFiles = require("../plugins/tools/cache-editor/CustomFiles.CacheEditor.cjs");
+  const endpoints = new Map();
+  const pluginRow = { kind: "npc", id: 59990, baseId: 1, fields: { name: "Plugin Guardian" } };
+  Catalog.register({
+    core: {
+      CacheDefinitions: {
+        ...CacheDefinitions,
+        getCustomDefinitions: () => [pluginRow],
+        getCustomDefinitionOwner: (kind, id) => (kind === "npc" && id === 59990 ? "test-plugin" : undefined),
+      },
+    },
+    registerContentEndpoint: (name, handler) => endpoints.set(name, handler),
+    onServerStartup: () => {},
+    onPlayerLogin: () => {},
+  });
+  const result = endpoints.get("cache-custom-definitions")(new URLSearchParams());
+  assert.ok(Array.isArray(result?.rows), "returns rows array");
+  assert.ok(result.rows.some((row) => row.kind === "npc" && row.id === 59990 && row.fields.name === "Plugin Guardian"));
+  const diskNpcs = CustomFiles.readNpcs(path.resolve(__dirname, ".."));
+  for (const entry of diskNpcs) {
+    const match = result.rows.find((row) => row.kind === "npc" && row.id === entry.id);
+    assert.ok(match, `includes live custom-npcs.json entry #${entry.id}`);
+    assert.equal(match.fields.name, entry.npcType.name);
   }
 });

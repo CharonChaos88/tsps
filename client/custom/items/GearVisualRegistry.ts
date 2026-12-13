@@ -14,6 +14,7 @@ const models=new Map<number,any>();
 const textures=new Map<number,any>();
 const owners=new Map<number,number[]>();
 const ownerTextures=new Map<number,number[]>();
+const sharedTextures=new Map<string,number>();
 let time=0,frame=0;
 let textureCache = new WeakMap<TextureLoader, Map<number, {
     row: object;
@@ -90,7 +91,36 @@ export const GearVisualRegistry={
         owners.set(owner,validated.models.map((r:any)=>r.modelId));this.revision++;
         ownerTextures.set(owner,[...aliases.values()]);
     },
-    clear():void {models.clear();textures.clear();owners.clear();ownerTextures.clear();textureCache=new WeakMap();objectClocks.clear();clocks=new WeakMap();samplingKey=undefined;this.revision++;},
+    clear():void {
+        models.clear();
+        for (const list of ownerTextures.values()) {
+            for (const id of list) textures.delete(id);
+        }
+        owners.clear();
+        ownerTextures.clear();
+        textureCache=new WeakMap();
+        objectClocks.clear();
+        clocks=new WeakMap();
+        samplingKey=undefined;
+        this.revision++;
+    },
+    setSharedTextures(entries: ReadonlyArray<{ key: string; row: any }>): Map<string, number> {
+        for (const alias of sharedTextures.values()) textures.delete(alias);
+        sharedTextures.clear();
+        textureCache = new WeakMap();
+        const assigned = new Map<string, number>();
+        for (const entry of entries) {
+            if (assigned.has(entry.key)) continue;
+            let alias = GEAR_TEXTURE_START;
+            while (textures.has(alias) && alias < GEAR_TEXTURE_START + GEAR_TEXTURE_COUNT) alias++;
+            if (alias >= GEAR_TEXTURE_START + GEAR_TEXTURE_COUNT) break;
+            textures.set(alias, entry.row);
+            sharedTextures.set(entry.key, alias);
+            assigned.set(entry.key, alias);
+        }
+        this.revision++;
+        return assigned;
+    },
     model(id:number):any {return models.get(id);},
     dynamic(owner:number):boolean {return (owners.get(owner)??[]).some(id=>{const m=models.get(id);return m.models.length||m.particles.length;});},
     appearanceKey(equipment:number[],key?:object):string {
@@ -122,18 +152,26 @@ export const GearVisualRegistry={
         let cache = textureCache.get(base);
         if (!cache) textureCache.set(base, cache = new Map());
         try {
-            const animated = row.scroll.some((n: number) => n !== 0) || row.spin !== 0 ||
-                (row.source === "frames" && row.frames.length > 1) ||
-                (row.source === "cache" && base.getFrameCount(row.sourceId) > 1) ||
-                (row.source === "pattern" && ["flame", "water", "noise", "runes", "stars"].includes(row.pattern));
+            let effectiveRow = row;
+            if (row.inheritCacheScroll && row.source === "cache" && row.sourceId >= 0) {
+                const mat = base.getMaterial?.(row.sourceId);
+                if (mat && (mat.animU !== 0 || mat.animV !== 0)) {
+                    effectiveRow = { ...row, scroll: [mat.animU * (50 / 128), mat.animV * (50 / 128)] };
+                }
+            }
+            const animated = effectiveRow.scroll.some((n: number) => n !== 0) || effectiveRow.spin !== 0 ||
+                (effectiveRow.source === "frames" && effectiveRow.frames.length > 1) ||
+                (effectiveRow.source === "cache" && base.getFrameCount(effectiveRow.sourceId) > 1) ||
+                (effectiveRow.source === "pattern" && ["flame", "water", "noise", "runes", "stars"].includes(effectiveRow.pattern));
             const cached = cache.get(id);
             if (cached && cached.row === row && cached.size === size && (!animated || cached.frame === frame)) {
                 return cached.pixels;
             }
             let source;
-            if (row.source === "cache") {
-                const count = Math.max(1, base.getFrameCount(row.sourceId));
-                const native = base.getPixelsArgb(row.sourceId, size, false, 1, Math.floor(time * row.frameRate) % count);
+            if (effectiveRow.source === "cache") {
+                const count = Math.max(1, base.getFrameCount(effectiveRow.sourceId));
+                const flipH = Boolean(row.inheritCacheScroll !== undefined);
+                const native = base.getPixelsArgb(effectiveRow.sourceId, size, flipH, 1, Math.floor(time * effectiveRow.frameRate) % count);
                 const rgba = new Uint8Array(size * size * 4);
                 for (let i = 0; i < native.length; i++) {
                     const v = native[i];
@@ -143,11 +181,11 @@ export const GearVisualRegistry={
                     rgba[i * 4 + 3] = v >>> 24;
                 }
                 source = { size, pixels: rgba };
-            } else if (row.source === "frames") {
-                const f = row.frames[Math.floor(time * row.frameRate) % row.frames.length];
+            } else if (effectiveRow.source === "frames") {
+                const f = effectiveRow.frames[Math.floor(time * effectiveRow.frameRate) % effectiveRow.frames.length];
                 source = { size: f.size, pixels: Uint8Array.from(atob(f.pixels), (c: string) => c.charCodeAt(0)) };
             }
-            const rgba = renderTexture(row, size, time, source);
+            const rgba = renderTexture(effectiveRow, size, time, source);
             const pixels = new Int32Array(size * size);
             // Both world shaders sample the uploaded BGRA bytes as .bgra.
             for (let i = 0, j = 0; i < pixels.length; i++, j += 4) {

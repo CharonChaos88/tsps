@@ -580,6 +580,8 @@ export function getInteractNpcModelLoader(host: WebGLOsrsRendererHost, ): NpcMod
             host.osrsClient.skeletalSeqLoader,
             host.osrsClient.varManager,
             128, // Interaction and widget previews should not retain an entire NPC catalogue.
+            host.osrsClient.idkTypeLoader,
+            host.osrsClient.objTypeLoader,
         );
         return host.interactNpcModelLoader;
     

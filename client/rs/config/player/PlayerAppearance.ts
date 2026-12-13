@@ -1,4 +1,5 @@
 import { IdkTypeLoader } from "../idktype/IdkTypeLoader";
+import { CustomItemTextureRegistry } from "../../../custom/items/CustomItemTextureRegistry";
 import { GearVisualRegistry } from "../../../custom/items/GearVisualRegistry";
 
 export enum Gender {
@@ -109,7 +110,7 @@ export class PlayerAppearance {
 
     getCacheKey(): string {
         const [lo, hi] = this.getHashLanes(HASH_SCRATCH);
-        return `${hi.toString(36)}.${lo.toString(36)}|${this.getEquipKey()}|${this.firstPersonArmsOnly ? "first-person" : "full"}${this.npcTransformationId<0?GearVisualRegistry.appearanceKey(this.equip,this.visualClockKey):''}`;
+        return `${hi.toString(36)}.${lo.toString(36)}|${this.getEquipKey()}|${this.firstPersonArmsOnly ? "first-person" : "full"}${this.npcTransformationId<0?GearVisualRegistry.appearanceKey(this.equip,this.visualClockKey)+CustomItemTextureRegistry.appearanceKey(this.equip):''}`;
     }
 
     static defaultMale(idkLoader: IdkTypeLoader): PlayerAppearance {

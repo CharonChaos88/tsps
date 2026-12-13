@@ -6,10 +6,29 @@
 
 import type { CacheDefinition, OverlayRow, SpecialWeaponRow } from "./CacheEditorModel";
 import {
+    type ItemTextureEffect,
+    cloneItemTextureEffects,
+    normalizeItemTextureEffects,
+} from "../items/ItemTextureEffects";
+import {
+    type CustomNpcAppearanceConfig,
+    DEFAULT_HUMANOID_ANIMS,
+    type NpcGender,
+    cloneCustomNpcAppearance,
+    createDefaultNpcAppearance,
+    normalizeCustomNpcAppearance,
+} from "../npcs/CustomNpcAppearance";
+import {
     type CustomNpcChatheadConfig,
     DEFAULT_CUSTOM_NPC_CHATHEAD,
     normalizeCustomNpcChathead,
 } from "../npcs/CustomNpcChathead";
+import {
+    type CustomSpecialAttackConfig,
+    type ItemSpecialAttackSpec,
+    buildSpecialAttackPayload,
+    cloneCustomSpecial,
+} from "./CustomSpecialAttackModel";
 
 /** Reference to a model assigned to a maker slot: cache ID, uploaded asset ID, or unloaded library path. */
 export type ModelSlotRef =
@@ -332,7 +351,7 @@ export type ServerItemGameplay = {
     attackRange: number;
     bonuses: number[];
     requirements: number[];
-    specialAttack: { from?: number; energy?: number } | null;
+    specialAttack: ItemSpecialAttackSpec | null;
 };
 
 export type ServerNpcGameplay = {
@@ -432,8 +451,12 @@ export type ItemMakerDraft = {
     sellable: boolean;
     specialFrom: number;
     specialEnergy: number;
+    /** Optional customizable special attack with buffs & conditions (uses `specialFrom` as animation template). */
+    specialCustom: CustomSpecialAttackConfig | null;
     /** Composable server-side weapon effects saved on the item's `custom-items.json` row. */
     effects: WeaponEffect[];
+    /** Per-color-slot and per-texture-slot custom animated texture effects (e.g. Fire cape lava). */
+    textureEffects: ItemTextureEffect[];
     /** Original base cache params to preserve unrelated params when saving. */
     baseParams: Record<string, string | number>;
 };
@@ -469,6 +492,8 @@ export type NpcMakerDraft = {
     desc: string;
     modelIds: ModelSlotRef[];
     chatheadModelIds: ModelSlotRef[];
+    /** Optional player-style humanoid appearance & worn equipment loadout (custom NPCs). */
+    playerAppearance: CustomNpcAppearanceConfig | null;
     /** Optional created/framed chathead (works for both Custom NPCs and Regular NPCs without native chatheads). */
     customChathead: NpcCustomChatheadDraft | null;
     size: number;
@@ -649,7 +674,9 @@ export function createBlankItemDraft(id: number): ItemMakerDraft {
         sellable: false,
         specialFrom: -1,
         specialEnergy: 50,
+        specialCustom: null,
         effects: [],
+        textureEffects: [],
         baseParams: {},
     };
 }
@@ -663,6 +690,7 @@ export function createBlankNpcDraft(id: number): NpcMakerDraft {
         desc: "",
         modelIds: [],
         chatheadModelIds: [],
+        playerAppearance: null,
         customChathead: null,
         size: 1,
         widthScale: 128,
@@ -853,6 +881,7 @@ export function hydrateItemDraft(
     const special = gp.specialAttack;
     draft.specialFrom = Number.isInteger(special?.from) ? (special!.from as number) : -1;
     draft.specialEnergy = Number.isInteger(special?.energy) ? (special!.energy as number) : 50;
+    draft.specialCustom = special?.custom ? cloneCustomSpecial(special.custom) : null;
 
     return draft;
 }
@@ -878,6 +907,7 @@ export function copyItemGameplayGroup(
         next.inventoryActions = [...donor.inventoryActions];
         next.specialFrom = donor.specialFrom;
         next.specialEnergy = donor.specialEnergy;
+        next.specialCustom = cloneCustomSpecial(donor.specialCustom);
         next.standAnim = donor.standAnim;
         next.walkAnim = donor.walkAnim;
         next.runAnim = donor.runAnim;
@@ -1167,11 +1197,9 @@ export function buildItemSavePayload(
         requirements: draft.requirements.slice(0, 24).map((value) => Math.max(0, Math.min(126, Math.round(Number(value) || 0)))),
     };
     if (draft.weaponInterface) gameplay.weaponInterface = draft.weaponInterface;
-    if (draft.specialFrom > 0 && draft.specialFrom !== draft.id) {
-        gameplay.specialAttack = {
-            from: draft.specialFrom,
-            energy: Math.max(1, Math.min(100, Math.round(draft.specialEnergy || 50))),
-        };
+    const specialPayload = buildSpecialAttackPayload(draft.id, draft.specialFrom, draft.specialEnergy, draft.specialCustom);
+    if (specialPayload) {
+        gameplay.specialAttack = specialPayload;
     }
 
     return {
@@ -1266,6 +1294,8 @@ export function duplicateItemDraft(source: ItemMakerDraft, nextId: number): Item
         bonuses: [...source.bonuses],
         requirements: [...source.requirements],
         effects: cloneWeaponEffects(source.effects),
+        textureEffects: cloneItemTextureEffects(source.textureEffects),
+        specialCustom: cloneCustomSpecial(source.specialCustom),
         attackAnims: source.attackAnims.map((entry) => ({ ...entry })),
         baseParams: { ...source.baseParams },
     };
@@ -1281,7 +1311,7 @@ const GEAR_PREVIEW_ACTIONS: ReadonlyArray<{ key: string; label: string; shortLab
 
 /** Builds the ordered animation list for previewing a worn weapon or piece of gear on a base player model. */
 export function buildItemPreviewAnimations(
-    draft: Pick<ItemMakerDraft, "equipmentType" | "weaponInterface" | "baseWeaponInterface" | "inventoryActions" | "standAnim" | "walkAnim" | "runAnim" | "blockAnim" | "attackAnims">,
+    draft: Pick<ItemMakerDraft, "equipmentType" | "weaponInterface" | "baseWeaponInterface" | "inventoryActions" | "standAnim" | "walkAnim" | "runAnim" | "blockAnim" | "attackAnims"> & { specialCustom?: CustomSpecialAttackConfig | null },
     weaponInterfaceAnimations: Readonly<Record<string, readonly ItemWeaponAttackAnim[]>>,
     specialWeapon: SpecialWeaponRow | null,
 ): ItemPreviewAnimationOption[] {
@@ -1350,22 +1380,34 @@ export function buildItemPreviewAnimations(
     }
     options.push({ key: "death", group: "stance", label: "Death (836)", shortLabel: "Death", sequenceId: 836 });
 
-    if (specialWeapon) {
-        const seqId = Number.isInteger(specialWeapon.animationId) && (specialWeapon.animationId as number) > 0
+    const customSpec = draft.specialCustom ?? null;
+    if (specialWeapon || customSpec) {
+        const customSeq = customSpec && Number.isInteger(customSpec.animationId) && (customSpec.animationId as number) >= 0
+            ? (customSpec.animationId as number)
+            : undefined;
+        const templateSeq = specialWeapon && Number.isInteger(specialWeapon.animationId) && (specialWeapon.animationId as number) > 0
             ? (specialWeapon.animationId as number)
-            : resolvedAttacks[0]?.sequenceId;
-        const gfxId = Number.isInteger(specialWeapon.graphicId) && (specialWeapon.graphicId as number) >= 0
+            : undefined;
+        const seqId = customSeq ?? templateSeq ?? resolvedAttacks[0]?.sequenceId;
+        const customGfx = customSpec && Number.isInteger(customSpec.graphicId) && (customSpec.graphicId as number) >= 0
+            ? (customSpec.graphicId as number)
+            : undefined;
+        const templateGfx = specialWeapon && Number.isInteger(specialWeapon.graphicId) && (specialWeapon.graphicId as number) >= 0
             ? (specialWeapon.graphicId as number)
             : undefined;
-        const gfxHeight = Number.isInteger(specialWeapon.graphicHeight) ? (specialWeapon.graphicHeight as number) : 0;
+        const gfxId = customGfx ?? templateGfx;
+        const gfxHeight = customGfx !== undefined
+            ? (customSpec?.graphicHeight ?? 100)
+            : (specialWeapon && Number.isInteger(specialWeapon.graphicHeight) ? (specialWeapon.graphicHeight as number) : 0);
         const details = [
             seqId !== undefined ? `seq ${seqId}` : null,
             gfxId !== undefined ? `gfx ${gfxId}` : null,
         ].filter(Boolean).join(" + ");
+        const title = customSpec?.name?.trim() || specialWeapon?.name || "Custom special";
         options.push({
             key: "special",
             group: "special",
-            label: `Special · ${specialWeapon.name}${details ? ` (${details})` : ""}`,
+            label: `Special · ${title}${details ? ` (${details})` : ""}`,
             shortLabel: "Special",
             ...(seqId !== undefined ? { sequenceId: seqId } : {}),
             ...(gfxId !== undefined ? { spotAnimId: gfxId, spotAnimHeight: gfxHeight } : {}),
@@ -1374,6 +1416,100 @@ export function buildItemPreviewAnimations(
 
     options.push({ key: "none", group: "none", label: "Still pose", shortLabel: "Still" });
     return options;
+}
+
+/** Enables player-geared humanoid mode on an NPC draft and seeds default human animations if unset. */
+export function enablePlayerAppearanceOnNpcDraft(
+    draft: NpcMakerDraft,
+    gender: NpcGender = "male",
+): NpcMakerDraft {
+    return {
+        ...draft,
+        playerAppearance: draft.playerAppearance
+            ? cloneCustomNpcAppearance(draft.playerAppearance)
+            : createDefaultNpcAppearance(gender),
+        idleSeqId: draft.idleSeqId >= 0 ? draft.idleSeqId : DEFAULT_HUMANOID_ANIMS.idleSeqId,
+        walkSeqId: draft.walkSeqId >= 0 ? draft.walkSeqId : DEFAULT_HUMANOID_ANIMS.walkSeqId,
+        runSeqId: draft.runSeqId >= 0 ? draft.runSeqId : DEFAULT_HUMANOID_ANIMS.runSeqId,
+        turnLeftSeqId: draft.turnLeftSeqId >= 0 ? draft.turnLeftSeqId : DEFAULT_HUMANOID_ANIMS.turnLeftSeqId,
+        turnRightSeqId: draft.turnRightSeqId >= 0 ? draft.turnRightSeqId : DEFAULT_HUMANOID_ANIMS.turnRightSeqId,
+        attackAnim: draft.attackAnim >= 0 ? draft.attackAnim : DEFAULT_HUMANOID_ANIMS.attackAnim,
+        blockAnim: draft.blockAnim >= 0 ? draft.blockAnim : DEFAULT_HUMANOID_ANIMS.blockAnim,
+        deathAnim: draft.deathAnim >= 0 ? draft.deathAnim : DEFAULT_HUMANOID_ANIMS.deathAnim,
+    };
+}
+
+/** Infers an NPC attack type (MELEE / RANGED / MAGIC) from an equipped weapon's gameplay profile. */
+export function inferAttackTypeFromWeaponGameplay(
+    gameplay: Pick<ServerItemGameplay, "weaponInterface" | "bonuses"> | null | undefined,
+): "MELEE" | "RANGED" | "MAGIC" {
+    const iface = String(gameplay?.weaponInterface ?? "").toUpperCase();
+    if (
+        iface.includes("BOW") || iface.includes("CROSSBOW") || iface.includes("DART")
+        || iface.includes("KNIFE") || iface.includes("THROWNAXE") || iface.includes("JAVELIN")
+        || iface.includes("BLOWPIPE") || iface.includes("CHINCHOMPA") || iface.includes("BALLISTA")
+        || iface.includes("SALAMANDER")
+    ) {
+        return "RANGED";
+    }
+    if (iface.includes("STAFF") || iface.includes("WAND") || iface.includes("TRIDENT") || iface.includes("POWERED")) {
+        return "MAGIC";
+    }
+    const bonuses = gameplay?.bonuses;
+    if (Array.isArray(bonuses) && bonuses.length >= 5) {
+        const melee = Math.max(bonuses[0] || 0, bonuses[1] || 0, bonuses[2] || 0);
+        const magic = bonuses[3] || 0;
+        const ranged = bonuses[4] || 0;
+        if (ranged > melee && ranged >= magic && ranged > 0) return "RANGED";
+        if (magic > melee && magic > ranged && magic > 0) return "MAGIC";
+    }
+    return "MELEE";
+}
+
+/** Syncs a weapon's OSRS player stance/attack/block animations, speed, and style onto a player-geared NPC draft. */
+export function applyWeaponGameplayToNpcDraft(
+    draft: NpcMakerDraft,
+    gameplay: Partial<ServerItemGameplay> | null | undefined,
+): NpcMakerDraft {
+    if (!gameplay) {
+        return {
+            ...draft,
+            idleSeqId: DEFAULT_HUMANOID_ANIMS.idleSeqId,
+            walkSeqId: DEFAULT_HUMANOID_ANIMS.walkSeqId,
+            runSeqId: DEFAULT_HUMANOID_ANIMS.runSeqId,
+            turnLeftSeqId: DEFAULT_HUMANOID_ANIMS.turnLeftSeqId,
+            turnRightSeqId: DEFAULT_HUMANOID_ANIMS.turnRightSeqId,
+            attackAnim: DEFAULT_HUMANOID_ANIMS.attackAnim,
+            blockAnim: DEFAULT_HUMANOID_ANIMS.blockAnim,
+            deathAnim: draft.deathAnim >= 0 ? draft.deathAnim : DEFAULT_HUMANOID_ANIMS.deathAnim,
+            attackSpeed: 4,
+            attackType: "MELEE",
+        };
+    }
+    const anims = gameplay.animations;
+    const stand = Number.isInteger(anims?.stand) && (anims!.stand >= 0) ? anims!.stand : DEFAULT_HUMANOID_ANIMS.idleSeqId;
+    const walk = Number.isInteger(anims?.walk) && (anims!.walk >= 0) ? anims!.walk : DEFAULT_HUMANOID_ANIMS.walkSeqId;
+    const run = Number.isInteger(anims?.run) && (anims!.run >= 0) ? anims!.run : DEFAULT_HUMANOID_ANIMS.runSeqId;
+    const block = Number.isInteger(anims?.block) && (anims!.block >= 0) ? anims!.block : DEFAULT_HUMANOID_ANIMS.blockAnim;
+    const primaryAttack = anims?.attacks?.find((entry) => Number.isInteger(entry?.sequenceId) && entry.sequenceId > 0)?.sequenceId
+        ?? DEFAULT_HUMANOID_ANIMS.attackAnim;
+    const speed = Number.isInteger(gameplay.attackSpeed) && (gameplay.attackSpeed as number) > 0
+        ? (gameplay.attackSpeed as number)
+        : draft.attackSpeed;
+    const attackType = inferAttackTypeFromWeaponGameplay(gameplay as Pick<ServerItemGameplay, "weaponInterface" | "bonuses">);
+    return {
+        ...draft,
+        idleSeqId: stand,
+        walkSeqId: walk,
+        runSeqId: run,
+        turnLeftSeqId: draft.turnLeftSeqId >= 0 ? draft.turnLeftSeqId : DEFAULT_HUMANOID_ANIMS.turnLeftSeqId,
+        turnRightSeqId: draft.turnRightSeqId >= 0 ? draft.turnRightSeqId : DEFAULT_HUMANOID_ANIMS.turnRightSeqId,
+        attackAnim: primaryAttack,
+        blockAnim: block,
+        deathAnim: draft.deathAnim >= 0 ? draft.deathAnim : DEFAULT_HUMANOID_ANIMS.deathAnim,
+        attackSpeed: speed,
+        attackType,
+    };
 }
 
 /** Creates a duplicate of an NpcMakerDraft with a fresh custom ID and "(copy)" name suffix. */
@@ -1385,6 +1521,7 @@ export function duplicateNpcDraft(source: NpcMakerDraft, nextId: number): NpcMak
         name: baseName.endsWith(" (copy)") ? baseName : `${baseName} (copy)`,
         modelIds: source.modelIds.map((ref) => ({ ...ref })),
         chatheadModelIds: source.chatheadModelIds.map((ref) => ({ ...ref })),
+        playerAppearance: cloneCustomNpcAppearance(source.playerAppearance),
         customChathead: cloneNpcChatheadDraft(source.customChathead),
         actions: [...source.actions],
         recolorFrom: [...source.recolorFrom],
@@ -1401,8 +1538,9 @@ export type CustomItemJsonRow = {
     objType: Record<string, unknown>;
     itemDef?: Record<string, unknown>;
     models?: Record<string, string>;
-    specialAttack?: { from?: number; energy?: number };
+    specialAttack?: ItemSpecialAttackSpec;
     effects?: WeaponEffect[];
+    textureEffects?: ItemTextureEffect[];
 };
 
 /** Canonical record shape in `server/data/definitions/custom-npcs.json`. */
@@ -1411,6 +1549,7 @@ export type CustomNpcJsonRow = {
     baseNpcId?: number;
     npcType: Record<string, unknown>;
     npcDef?: Record<string, unknown>;
+    playerAppearance?: CustomNpcAppearanceConfig;
     chathead?: CustomNpcChatheadConfig;
     models?: Record<string, string>;
 };
@@ -1421,6 +1560,7 @@ export type RegularItemSummary = {
     name: string;
     edited: boolean;
     effectsCount: number;
+    textureEffectsCount?: number;
     hasSpecial: boolean;
 };
 
@@ -1445,8 +1585,9 @@ export type RegularItemGameplayRow = {
     attackRange?: number;
     bonuses?: number[];
     requirements?: number[];
-    specialAttack?: { from?: number; energy?: number };
+    specialAttack?: ItemSpecialAttackSpec;
     effects?: WeaponEffect[];
+    textureEffects?: ItemTextureEffect[];
 };
 
 /**
@@ -1473,6 +1614,7 @@ export function hydrateRegularItemDraft(
     draft.name = cacheDef?.name ?? serverGameplay?.name ?? gameplayRow?.name ?? `Item ${id}`;
     if (gameplayRow?.edited && typeof gameplayRow.examine === "string") draft.examine = gameplayRow.examine;
     draft.effects = cloneWeaponEffects(gameplayRow?.effects);
+    draft.textureEffects = normalizeItemTextureEffects(gameplayRow?.textureEffects);
     return draft;
 }
 
@@ -1495,8 +1637,9 @@ export function buildRegularItemGameplayPayload(draft: ItemMakerDraft): {
     attackRange: number;
     bonuses: number[];
     requirements: number[];
-    specialAttack: { from?: number; energy?: number } | null;
+    specialAttack: ItemSpecialAttackSpec | null;
     effects: WeaponEffect[];
+    textureEffects: ItemTextureEffect[];
 } {
     return {
         id: draft.id,
@@ -1516,10 +1659,9 @@ export function buildRegularItemGameplayPayload(draft: ItemMakerDraft): {
         attackRange: Math.max(1, Math.min(20, Math.round(draft.attackRange || 1))),
         bonuses: draft.bonuses.map((value, index) => (index === 12 ? Number(value) || 0 : Math.round(Number(value) || 0))),
         requirements: draft.requirements.slice(0, 24).map((value) => Math.max(0, Math.min(126, Math.round(Number(value) || 0)))),
-        specialAttack: draft.specialFrom > 0 && draft.specialFrom !== draft.id
-            ? { from: draft.specialFrom, energy: Math.max(1, Math.min(100, Math.round(draft.specialEnergy || 50))) }
-            : null,
+        specialAttack: buildSpecialAttackPayload(draft.id, draft.specialFrom, draft.specialEnergy, draft.specialCustom),
         effects: cloneWeaponEffects(draft.effects),
+        textureEffects: cloneItemTextureEffects(draft.textureEffects),
     };
 }
 
@@ -1560,6 +1702,7 @@ export function hydrateItemFromCustomRow(
     draft.maleHeadModel = modelRefWithPathMap(values.maleHeadModel, modelPathsById);
     draft.femaleHeadModel = modelRefWithPathMap(values.femaleHeadModel, modelPathsById);
     draft.effects = cloneWeaponEffects(row.effects);
+    draft.textureEffects = normalizeItemTextureEffects(row.textureEffects);
     return draft;
 }
 
@@ -1582,6 +1725,7 @@ export function hydrateNpcFromCustomRow(
     draft.modelIds = rawModels.map((id) => modelRefWithPathMap(id, modelPathsById)).filter((entry): entry is ModelSlotRef => entry !== null);
     const rawHeads = Array.isArray(values.chatheadModelIds) ? values.chatheadModelIds : [];
     draft.chatheadModelIds = rawHeads.map((id) => modelRefWithPathMap(id, modelPathsById)).filter((entry): entry is ModelSlotRef => entry !== null);
+    draft.playerAppearance = normalizeCustomNpcAppearance(row.playerAppearance);
     const parsedChathead = normalizeCustomNpcChathead(row.chathead);
     draft.customChathead = parsedChathead
         ? {
@@ -1604,8 +1748,9 @@ export function buildCustomItemJsonPayload(draft: ItemMakerDraft, baseItemLimit 
     baseItemId?: number;
     objType: Record<string, unknown>;
     itemDef: Record<string, unknown>;
-    specialAttack?: { from?: number; energy?: number };
+    specialAttack?: ItemSpecialAttackSpec;
     effects?: WeaponEffect[];
+    textureEffects: ItemTextureEffect[];
     slotLibraryPaths: Record<string, string>;
 } {
     const name = draft.name.trim();
@@ -1697,18 +1842,15 @@ export function buildCustomItemJsonPayload(draft: ItemMakerDraft, baseItemLimit 
     if (draft.weaponInterface) itemDef.weaponInterface = draft.weaponInterface;
 
     const validBase = draft.baseId !== null && Number.isInteger(draft.baseId) && draft.baseId >= 0 && draft.baseId < baseItemLimit;
+    const specialPayload = buildSpecialAttackPayload(draft.id, draft.specialFrom, draft.specialEnergy, draft.specialCustom);
     return {
         id: draft.id,
         ...(validBase ? { baseItemId: draft.baseId! } : {}),
         objType,
         itemDef,
-        ...(draft.specialFrom > 0 && draft.specialFrom !== draft.id ? {
-            specialAttack: {
-                from: draft.specialFrom,
-                energy: Math.max(1, Math.min(100, Math.round(draft.specialEnergy || 50))),
-            },
-        } : {}),
+        ...(specialPayload ? { specialAttack: specialPayload } : {}),
         ...(draft.effects.length > 0 ? { effects: cloneWeaponEffects(draft.effects) } : {}),
+        textureEffects: cloneItemTextureEffects(draft.textureEffects),
         slotLibraryPaths,
     };
 }
@@ -1721,6 +1863,7 @@ export function buildCustomNpcJsonPayload(draft: NpcMakerDraft, baseNpcLimit = 5
     baseNpcId?: number;
     npcType: Record<string, unknown>;
     npcDef: Record<string, unknown>;
+    playerAppearance?: CustomNpcAppearanceConfig | null;
     chathead?: CustomNpcChatheadConfig | null;
     modelLibraryPaths: Array<string | null>;
     chatheadLibraryPaths: Array<string | null>;
@@ -1728,7 +1871,10 @@ export function buildCustomNpcJsonPayload(draft: NpcMakerDraft, baseNpcLimit = 5
 } {
     const name = draft.name.trim();
     if (!name) throw new Error("Give the custom NPC a name");
-    if (!draft.modelIds.length) throw new Error("Add at least one body model for the custom NPC");
+    const playerAppearance = draft.playerAppearance ? normalizeCustomNpcAppearance(draft.playerAppearance) : null;
+    if (!playerAppearance && !draft.modelIds.length) {
+        throw new Error("Add at least one body model for the custom NPC, or switch to Player Gear & Weapons mode");
+    }
 
     const modelLibraryPaths: Array<string | null> = [];
     const modelIds: number[] = [];
@@ -1847,6 +1993,7 @@ export function buildCustomNpcJsonPayload(draft: NpcMakerDraft, baseNpcLimit = 5
         ...(validBase ? { baseNpcId: draft.baseId! } : {}),
         npcType,
         npcDef,
+        ...(playerAppearance ? { playerAppearance } : {}),
         ...(chatheadPayload ? { chathead: chatheadPayload } : {}),
         modelLibraryPaths,
         chatheadLibraryPaths,
@@ -1970,6 +2117,71 @@ export function hydrateRegularNpcDraft(
         }
         : null;
     return draft;
+}
+
+export type ItemCamera2D = {
+    zoom2d: number;
+    xan2d: number;
+    yan2d: number;
+    zan2d: number;
+    offsetX2d: number;
+    offsetY2d: number;
+};
+
+export const DEFAULT_ITEM_CAMERA_2D: Readonly<ItemCamera2D> = {
+    zoom2d: 2000,
+    xan2d: 0,
+    yan2d: 0,
+    zan2d: 0,
+    offsetX2d: 0,
+    offsetY2d: 0,
+};
+
+const OSRS_ANGLE_UNITS_PER_DEG = 2048 / 360;
+
+/** Applies pointer drag deltas directly to OSRS 2048-unit inventory camera angles (`xan2d`, `yan2d`, or `zan2d` with Shift). */
+export function applyItemCameraDrag(
+    start: ItemCamera2D,
+    dx: number,
+    dy: number,
+    rollMode = false,
+): ItemCamera2D {
+    const deltaX = Math.round(dx * 0.6 * OSRS_ANGLE_UNITS_PER_DEG);
+    const deltaY = Math.round(dy * 0.6 * OSRS_ANGLE_UNITS_PER_DEG);
+    if (rollMode) {
+        return {
+            ...start,
+            zan2d: (start.zan2d + deltaX) & 2047,
+        };
+    }
+    return {
+        ...start,
+        yan2d: (start.yan2d + deltaX) & 2047,
+        xan2d: (start.xan2d + deltaY) & 2047,
+    };
+}
+
+/** Scales OSRS `zoom2d` (`factor < 1` zooms closer / bigger icon, `factor > 1` zooms farther / smaller icon). */
+export function applyItemCameraZoom(current: ItemCamera2D, factor: number): ItemCamera2D {
+    const base = Math.max(100, Math.min(20000, Math.round(current.zoom2d || 2000)));
+    const next = Math.max(100, Math.min(20000, Math.round(base * factor)));
+    return { ...current, zoom2d: next };
+}
+
+/** Applies pointer pan deltas to OSRS `offsetX2d` and `offsetY2d` scaled to match the preview canvas size. */
+export function applyItemCameraPan(
+    start: ItemCamera2D,
+    dx: number,
+    dy: number,
+    viewportSize: number,
+): ItemCamera2D {
+    const safeSize = Math.max(36, viewportSize || 240);
+    const scale = (36 / safeSize) * (Math.max(100, start.zoom2d || 2000) / 512);
+    return {
+        ...start,
+        offsetX2d: Math.max(-2000, Math.min(2000, Math.round(start.offsetX2d + dx * scale))),
+        offsetY2d: Math.max(-2000, Math.min(2000, Math.round(start.offsetY2d + dy * scale))),
+    };
 }
 
 /** Builds the `POST /npc-gameplay` payload overwriting a regular NPC's entry in `npc-combat-defs.json`. */

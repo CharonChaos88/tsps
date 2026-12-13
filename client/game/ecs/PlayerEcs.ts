@@ -1441,6 +1441,9 @@ export class PlayerEcs {
                     deps.seqFrameLoader,
                     deps.skeletalSeqLoader,
                     deps.varManager,
+                    0,
+                    deps.idkTypeLoader,
+                    deps.objTypeLoader,
                 );
                 const npcType = deps.npcTypeLoader.load(npcTransformationId);
                 base = npcType ? nml.getModel(npcType, -1, -1) : undefined;

@@ -3,18 +3,34 @@ import { createPortal } from "react-dom";
 import { fetchContent } from "../../network/serverConnection/contentApi";
 import type { OsrsClient } from "../../game/OsrsClient";
 import { CustomItemRegistry } from "../items/CustomItemRegistry";
+import { CustomItemTextureRegistry } from "../items/CustomItemTextureRegistry";
 import { CustomModelRegistry } from "../items/CustomModelRegistry";
+import {
+    POPULAR_CACHE_TEXTURES,
+    type ItemTextureEffect,
+    type ItemTextureEffectTarget,
+    isNativeCacheTextureEffect,
+    itemTextureEffectDynamicKey,
+} from "../items/ItemTextureEffects";
+import { SlotTextureEffectControls, TextureEffectSwatch } from "./ItemTextureEffectEditor";
 import {
     type CacheDefinition, type CacheKind, type SpecialWeaponRow,
     assetBytesPath, base64ToInt8Array, gameplayPath, hexToPackedHsl, inspectPath,
     libraryModelPath, packedHslToHex, searchPath, specialWeaponsPath,
 } from "./CacheEditorModel";
 import {
-    buildModelRecolorPairs, createPreviewRenderer, previewFrameCount, scanModelColors, sequenceFrameCount,
+    buildModelRecolorPairs, createPreviewRenderer, previewFrameCount, scanModelColors, scanModelTextures, sequenceFrameCount,
     type ExtraModelBytes, type ModelColorScan, type PreviewRenderer, type PreviewSpec,
 } from "./CacheEditorPreview";
 import { AssetModelPicker, type ModelBytesCache } from "./AssetModelPicker";
+import { ItemModelPairUploader, type UploadedItemModelPair } from "./ItemModelPairUploader";
+import { SpecialAttackCustomizer } from "./SpecialAttackCustomizer";
+import { createDefaultCustomSpecial } from "./CustomSpecialAttackModel";
 import { ItemIcon, type DropModelIconSpec } from "./ItemIcon";
+import { NpcGearBuilder } from "./NpcGearBuilder";
+import { NpcMakeoverPanel } from "./NpcMakeoverPanel";
+import { MAKEOVER_SKIN_COLORS, equippedSlotCount } from "../npcs/CustomNpcAppearance";
+import { CustomNpcAppearanceRegistry } from "../npcs/CustomNpcAppearanceRegistry";
 import {
     CHATHEAD_PRESETS,
     type CustomNpcChatheadConfig,
@@ -26,20 +42,23 @@ import {
     ITEM_CATEGORY_LABELS, ITEM_COPY_GROUPS, NPC_COMBAT_PRESETS, NPC_COPY_GROUPS, SKILL_LABELS,
     WEAPON_BOOST_SKILLS, WEAPON_DRAIN_SKILLS, WEAPON_EFFECT_PRESETS, WEAPON_TARGET_CATEGORIES,
     type CustomItemJsonRow, type CustomNpcJsonRow,
-    type EquipmentSlotKey, type ItemCategory, type ItemCopyGroup, type ItemMakerDraft,
+    type EquipmentSlotKey, type ItemCamera2D, type ItemCategory, type ItemCopyGroup, type ItemMakerDraft,
     type ItemWeaponAttackAnim, type ModelSlotRef, type NpcCustomChatheadDraft,
     type NpcCopyGroup, type NpcMakerDraft, type RegularItemGameplayRow, type RegularItemSummary,
     type RegularNpcGameplayRow, type RegularNpcSummary,
     type ServerItemGameplay, type ServerNpcGameplay,
     type WeaponBoostSkill, type WeaponBoostStyle, type WeaponBurnSeverity, type WeaponDrainSkill,
     type WeaponEffect, type WeaponEffectType, type WeaponPoisonTier, type WeaponTargetCategory,
+    DEFAULT_ITEM_CAMERA_2D,
+    applyItemCameraDrag, applyItemCameraPan, applyItemCameraZoom,
+    applyWeaponGameplayToNpcDraft,
     buildCustomItemJsonPayload, buildCustomNpcJsonPayload, buildItemPreviewAnimations,
     buildRegularItemGameplayPayload, buildRegularNpcGameplayPayload,
     classifyItemDraft, copyItemGameplayGroup, copyNpcGameplayGroup, createBlankItemDraft,
     createBlankNpcDraft, createDefaultNpcChatheadDraft, createDefaultWeaponEffect,
     defaultInventoryActionsForSlot, defaultWearCoverageForSlot,
     duplicateItemDraft,
-    duplicateNpcDraft, formatModelSlotRef, hasEquipmentStats, hydrateItemDraft, hydrateItemFromCustomRow,
+    duplicateNpcDraft, enablePlayerAppearanceOnNpcDraft, formatModelSlotRef, hasEquipmentStats, hydrateItemDraft, hydrateItemFromCustomRow,
     hydrateNpcDraft, hydrateNpcFromCustomRow, hydrateRegularItemDraft, hydrateRegularNpcDraft, isWeaponDraft, pendingLibraryPaths,
     summarizeWeaponEffect,
 } from "./MakerModel";
@@ -56,6 +75,8 @@ type SearchHit = {
 type SavedItemsDoc = { items: CustomItemJsonRow[]; revision?: string };
 type SavedNpcsDoc = { npcs: CustomNpcJsonRow[]; revision?: string };
 
+export type InitialMakerModel = ModelSlotRef | { drop: ModelSlotRef; equip: ModelSlotRef };
+
 type CustomMakerProps = {
     kind: "npc" | "item";
     authoring?: string;
@@ -64,7 +85,7 @@ type CustomMakerProps = {
     clientReady: boolean;
     kinds: CacheKind[];
     modelCache: ModelBytesCache;
-    initialModel?: ModelSlotRef | null;
+    initialModel?: InitialMakerModel | null;
     onInitialModelConsumed?: () => void;
     onSaved?: () => void;
     sidebarHost?: HTMLElement | null;
@@ -123,6 +144,12 @@ function slotBadge(ref: ModelSlotRef | null): { text: string; tone: "asset" | "c
     return { text: `Cache #${ref.id}`, tone: "cache" };
 }
 
+type CameraSyncProps = {
+    value: ItemCamera2D;
+    onChange: (next: ItemCamera2D) => void;
+    onReset?: () => void;
+};
+
 type ViewportProps = {
     title: string;
     subtitle?: string;
@@ -137,11 +164,13 @@ type ViewportProps = {
     resetKey?: string | number;
     headerRight?: React.ReactNode;
     footerExtra?: React.ReactNode;
+    /** When provided, rotating/zooming/panning this viewport updates the item's saved OSRS 2D camera values directly. */
+    cameraSync?: CameraSyncProps;
 };
 
 /** Self-contained 3D software-rendered model viewport with independent orbit, zoom and reset. */
 function LiveModelViewport({
-    title, subtitle, emptyText, size, kind, id, spec, extraModels, client, clientReady, resetKey, headerRight, footerExtra,
+    title, subtitle, emptyText, size, kind, id, spec, extraModels, client, clientReady, resetKey, headerRight, footerExtra, cameraSync,
 }: ViewportProps) {
     const [view, setView] = useState({ yaw: 0, pitch: 0, zoom: 1 });
     const [error, setError] = useState<string | null>(null);
@@ -149,14 +178,20 @@ function LiveModelViewport({
     const stageRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const rendererRef = useRef<PreviewRenderer | null>(null);
+    const textureAnimStartRef = useRef<number>(typeof performance !== "undefined" ? performance.now() : 0);
+    const cameraSyncRef = useRef<CameraSyncProps | undefined>(cameraSync);
+    cameraSyncRef.current = cameraSync;
     const dragRef = useRef<{
         pointerId: number;
         button: number;
+        shiftKey: boolean;
+        altKey: boolean;
         x: number;
         y: number;
         yaw: number;
         pitch: number;
         zoom: number;
+        cameraStart?: ItemCamera2D;
         moved: boolean;
     } | null>(null);
 
@@ -173,6 +208,13 @@ function LiveModelViewport({
         const handleWheel = (event: WheelEvent) => {
             event.preventDefault();
             event.stopPropagation();
+            const sync = cameraSyncRef.current;
+            if (sync) {
+                // OSRS zoom2d: smaller = closer (zoom in), larger = farther (zoom out).
+                const factor = event.deltaY > 0 ? 1.1 : 0.9;
+                sync.onChange(applyItemCameraZoom(sync.value, factor));
+                return;
+            }
             const factor = event.deltaY > 0 ? 0.9 : 1.1;
             setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * factor)) }));
         };
@@ -195,21 +237,30 @@ function LiveModelViewport({
         if (!client) { setError("No client attached for 3D preview"); return; }
         if (!clientReady) { setError("Waiting for cache to load…"); return; }
         rendererRef.current ??= createPreviewRenderer(client);
-        const result = rendererRef.current.draw(canvas, {
+        const drawAt = (timeMs: number) => rendererRef.current!.draw(canvas, {
             kind,
             id,
             spec,
             extraModels,
-            yaw: view.yaw,
-            pitch: view.pitch,
-            zoom: view.zoom,
+            yaw: cameraSync ? 0 : view.yaw,
+            pitch: cameraSync ? 0 : view.pitch,
+            zoom: cameraSync ? 1 : view.zoom,
+            textureTimeMs: timeMs,
         }, size);
+        const result = drawAt(performance.now() - textureAnimStartRef.current);
         setError(result);
         if (result && result.startsWith("Loading ")) {
             const timer = window.setTimeout(() => setRetryTick((tick) => tick + 1), 250);
             return () => window.clearTimeout(timer);
         }
-    }, [client, clientReady, emptyText, extraModels, id, kind, retryTick, size, spec, view]);
+        if (result || !rendererRef.current.hasAnimatedTextures()) return;
+        const timer = window.setInterval(() => {
+            if (canvasRef.current && rendererRef.current) {
+                drawAt(performance.now() - textureAnimStartRef.current);
+            }
+        }, 40);
+        return () => window.clearInterval(timer);
+    }, [cameraSync, client, clientReady, emptyText, extraModels, id, kind, retryTick, size, spec, view]);
 
     return (
         <div className="maker-viewport-card" aria-label={title}>
@@ -247,11 +298,14 @@ function LiveModelViewport({
                         dragRef.current = {
                             pointerId: event.pointerId,
                             button: event.button,
+                            shiftKey: event.shiftKey,
+                            altKey: event.altKey,
                             x: event.clientX,
                             y: event.clientY,
                             yaw: view.yaw,
                             pitch: view.pitch,
                             zoom: view.zoom,
+                            cameraStart: cameraSync ? { ...cameraSync.value } : undefined,
                             moved: false,
                         };
                         event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -262,6 +316,20 @@ function LiveModelViewport({
                         const dx = event.clientX - drag.x;
                         const dy = event.clientY - drag.y;
                         if (!drag.moved && Math.hypot(dx, dy) >= 4) drag.moved = true;
+                        const sync = cameraSyncRef.current;
+                        if (sync && drag.cameraStart) {
+                            if (drag.button === 2) {
+                                // Right-drag up = zoom in (smaller zoom2d); drag down = zoom out (larger zoom2d).
+                                sync.onChange(applyItemCameraZoom(drag.cameraStart, Math.exp(dy * 0.012)));
+                                return;
+                            }
+                            if (drag.button === 1 || drag.altKey) {
+                                sync.onChange(applyItemCameraPan(drag.cameraStart, dx, dy, size));
+                                return;
+                            }
+                            sync.onChange(applyItemCameraDrag(drag.cameraStart, dx, dy, drag.shiftKey));
+                            return;
+                        }
                         if (drag.button === 2) {
                             // Right-drag zooms smoothly (drag up = zoom in, drag down = zoom out).
                             const nextZoom = Math.max(0.25, Math.min(6, drag.zoom * Math.exp(-dy * 0.012)));
@@ -280,28 +348,57 @@ function LiveModelViewport({
                         if (drag.button === 2) {
                             suppressNextWindowContextMenu();
                             if (!drag.moved) {
-                                // Single right-click without dragging zooms in one step.
-                                setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * 1.2)) }));
+                                const sync = cameraSyncRef.current;
+                                if (sync) {
+                                    sync.onChange(applyItemCameraZoom(sync.value, 0.85));
+                                } else {
+                                    // Single right-click without dragging zooms in one step.
+                                    setView((current) => ({ ...current, zoom: Math.max(0.25, Math.min(6, current.zoom * 1.2)) }));
+                                }
                             }
                         }
                         dragRef.current = null;
                         event.currentTarget.releasePointerCapture?.(event.pointerId);
                     }}
                     onPointerCancel={() => { dragRef.current = null; }}
-                    onDoubleClick={() => setView({ yaw: 0, pitch: 0, zoom: 1 })}
+                    onDoubleClick={() => {
+                        if (cameraSync) {
+                            if (cameraSync.onReset) cameraSync.onReset();
+                            else cameraSync.onChange({ ...DEFAULT_ITEM_CAMERA_2D });
+                        } else {
+                            setView({ yaw: 0, pitch: 0, zoom: 1 });
+                        }
+                    }}
                 />
                 {error ? <p className="cache-editor-preview-warning maker-viewport-warning">{error}</p> : null}
             </div>
             {footerExtra}
             <div className="maker-preview-footer">
-                <span className="cache-editor-help">Left-drag rotate · Right-click/drag or scroll zoom · double-click</span>
-                <button type="button" className="cache-editor-secondary-button maker-mini-btn" onClick={() => setView({ yaw: 0, pitch: 0, zoom: 1 })}>Reset</button>
+                <span className="cache-editor-help">
+                    {cameraSync
+                        ? "Drag rotate · Shift+drag roll · Alt/Middle pan · Wheel/Right-drag zoom (updates server display)"
+                        : "Left-drag rotate · Right-click/drag or scroll zoom · double-click"}
+                </span>
+                <button
+                    type="button"
+                    className="cache-editor-secondary-button maker-mini-btn"
+                    onClick={() => {
+                        if (cameraSync) {
+                            if (cameraSync.onReset) cameraSync.onReset();
+                            else cameraSync.onChange({ ...DEFAULT_ITEM_CAMERA_2D });
+                        } else {
+                            setView({ yaw: 0, pitch: 0, zoom: 1 });
+                        }
+                    }}
+                >
+                    Reset
+                </button>
             </div>
         </div>
     );
 }
 
-type MakerTab = "models" | "gameplay" | "effects" | "special" | "secondary" | "chathead" | "recolors";
+type MakerTab = "models" | "gear" | "makeover" | "gameplay" | "effects" | "special" | "secondary" | "chathead" | "recolors";
 
 /** Compact OSRS-styled parchment dialogue box that renders the NPC's chathead live at dialogue scale. */
 function DialogueChatheadPreview({
@@ -321,6 +418,7 @@ function DialogueChatheadPreview({
 }) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const rendererRef = useRef<PreviewRenderer | null>(null);
+    const textureAnimStartRef = useRef<number>(typeof performance !== "undefined" ? performance.now() : 0);
     const [retryTick, setRetryTick] = useState(0);
 
     useEffect(() => {
@@ -411,6 +509,7 @@ export function CustomMakers({
 
     // Model picker dialog
     const [pickerTarget, setPickerTarget] = useState<{ label: string; apply: (ref: ModelSlotRef) => void } | null>(null);
+    const [showPairUploader, setShowPairUploader] = useState(false);
     const [manualModelInput, setManualModelInput] = useState("");
 
     // Dual Item preview state: Drop/Inventory is always visible; Worn panel supports animated base-model & special previews.
@@ -423,11 +522,14 @@ export function CustomMakers({
     const [previewSpecialWeapon, setPreviewSpecialWeapon] = useState<SpecialWeaponRow | null>(null);
     const [npcView, setNpcView] = useState<"body" | "chathead">("body");
     const [npcAnimRole, setNpcAnimRole] = useState<"idle" | "walk" | "run" | "attack" | "block" | "death" | "none">("idle");
+    const [autoSyncNpcWeaponAnims, setAutoSyncNpcWeaponAnims] = useState(true);
+    const [hideNpcGearInPreview, setHideNpcGearInPreview] = useState(false);
     const [frame, setFrame] = useState(0);
     const [playing, setPlaying] = useState(true);
     const [previewResetKey, setPreviewResetKey] = useState(0);
 
     const [modelColorScan, setModelColorScan] = useState<ModelColorScan>({ colors: [], unavailableModelIds: [], waiting: false });
+    const [modelTextureScan, setModelTextureScan] = useState<number[]>([]);
     const [customIconRevision, setCustomIconRevision] = useState(0);
     const [saving, setSaving] = useState(false);
     const [status, setStatus] = useState<string | null>(null);
@@ -436,9 +538,9 @@ export function CustomMakers({
     // Ensure valid tab when switching between NPC Maker and Item Maker.
     useEffect(() => {
         if (kind === "npc" && (activeTab === "special" || activeTab === "effects")) setActiveTab(npcScope === "regular" ? "gameplay" : "models");
-        if (kind === "item" && activeTab === "chathead") setActiveTab(itemScope === "regular" ? "gameplay" : "models");
-        if (kind === "npc" && npcScope === "regular" && (activeTab === "models" || activeTab === "recolors")) setActiveTab("gameplay");
-        if (kind === "item" && itemScope === "regular" && (activeTab === "models" || activeTab === "recolors")) setActiveTab("gameplay");
+        if (kind === "item" && (activeTab === "chathead" || activeTab === "gear" || activeTab === "makeover")) setActiveTab(itemScope === "regular" ? "gameplay" : "models");
+        if (kind === "npc" && npcScope === "regular" && (activeTab === "models" || activeTab === "gear" || activeTab === "makeover" || activeTab === "recolors")) setActiveTab("gameplay");
+        if (kind === "item" && itemScope === "regular" && activeTab === "models") setActiveTab("gameplay");
         setBaseQuery("");
         setBaseHits([]);
         setCopyQuery("");
@@ -447,11 +549,16 @@ export function CustomMakers({
 
     const callAuthoring = useCallback(async (path: string, body?: unknown) => {
         if (!authoring) throw new Error("Local authoring service unavailable. Start the server with CACHE_EDITOR_ENABLED=1.");
-        const response = await fetch(`${authoring}${path}`, body === undefined ? undefined : {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-        });
+        let response: Response;
+        try {
+            response = await fetch(`${authoring}${path}`, body === undefined ? undefined : {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+            });
+        } catch {
+            throw new Error(`Could not reach the local authoring service (${authoring}). If the server is restarting, wait a few seconds and try again.`);
+        }
         const answer = await response.json().catch(() => null);
         if (!response.ok) throw new Error(answer?.error ?? `${path} failed (${response.status})`);
         return answer;
@@ -523,7 +630,7 @@ export function CustomMakers({
             if (Array.isArray(regularBody?.edited)) setEditedRegularItems(regularBody.edited as RegularItemSummary[]);
             if (Array.isArray(regularNpcBody?.edited)) setEditedRegularNpcs(regularNpcBody.edited as RegularNpcSummary[]);
             setItemDraft((current) => current.name || current.model ? current : createBlankItemDraft(computeNextFreeItemId(itemsDoc.items)));
-            setNpcDraft((current) => current.name || current.modelIds.length ? current : createBlankNpcDraft(computeNextFreeNpcId(npcsDoc.npcs)));
+            setNpcDraft((current) => current.name || current.modelIds.length || current.playerAppearance ? current : createBlankNpcDraft(computeNextFreeNpcId(npcsDoc.npcs)));
             if (contentBase && !weaponInterfaces.length) {
                 const sample = await fetchContent(gameplayPath("item", 4151)).catch(() => null);
                 if (!cancelled && Array.isArray(sample?.weaponInterfaces)) setWeaponInterfaces(sample.weaponInterfaces);
@@ -542,10 +649,24 @@ export function CustomMakers({
         return () => { cancelled = true; };
     }, [authoring, callAuthoring, computeNextFreeItemId, computeNextFreeNpcId, contentBase, specialWeaponsLoaded, weaponInterfaces.length]);
 
-    // If opened from Assets with a chosen model, apply it directly into the maker.
+    // If opened from Assets with a chosen model (or drop+equip pair), apply it directly into the maker.
     useEffect(() => {
         if (!initialModel) return;
-        if (kind === "npc") {
+        if ("drop" in initialModel && "equip" in initialModel) {
+            if (kind === "npc") {
+                setNpcDraft((current) => ({ ...current, modelIds: [...current.modelIds, initialModel.drop] }));
+            } else {
+                setItemScope("custom");
+                setRegularItemLoaded(false);
+                setItemDraft((current) => ({
+                    ...current,
+                    model: initialModel.drop,
+                    maleModel: initialModel.equip,
+                    femaleModel: initialModel.equip,
+                }));
+                setStatus(`Applied uploaded model pair (${formatModelSlotRef(initialModel.drop)} + ${formatModelSlotRef(initialModel.equip)}) to Drop and Male/Female worn slots.`);
+            }
+        } else if (kind === "npc") {
             setNpcDraft((current) => ({ ...current, modelIds: [...current.modelIds, initialModel] }));
         } else {
             setItemDraft((current) => ({ ...current, model: initialModel }));
@@ -565,6 +686,7 @@ export function CustomMakers({
                         baseItemId: row.baseItemId,
                         objType: row.objType as any,
                         specialAttack: row.specialAttack,
+                        textureEffects: row.textureEffects,
                     }, "cache-editor");
                 }
             } catch { /* ignore invalid entries */ }
@@ -576,29 +698,38 @@ export function CustomMakers({
         void (async () => {
             let loadedAny = false;
             const seenModelIds = new Set<number>();
+            const preloadFields = kind === "npc"
+                ? [
+                    "model", "maleModel", "maleModel1", "maleModel2",
+                    "femaleModel", "femaleModel1", "femaleModel2",
+                    "maleHeadModel", "femaleHeadModel",
+                ]
+                : ["model"];
             for (const row of savedItemsDoc.items) {
                 if (cancelled) return;
-                const dropId = Number(row.objType?.model);
-                if (!Number.isInteger(dropId) || dropId < 1000000 || seenModelIds.has(dropId)) continue;
-                seenModelIds.add(dropId);
-                if (CustomModelRegistry.get(dropId) && modelCache.extraModels.has(dropId)) continue;
-                const relPath = itemModelPathsById.get(dropId);
-                try {
-                    const body = relPath
-                        ? await callAuthoring(libraryModelPath(relPath))
-                        : await callAuthoring(assetBytesPath("model", dropId));
-                    if (cancelled || typeof body?.data !== "string") continue;
-                    const bytes = base64ToInt8Array(body.data);
-                    if (relPath) modelCache.registerLibraryBytes(relPath, bytes);
-                    modelCache.registerAssetBytes(dropId, bytes);
-                    try { CustomModelRegistry.register({ id: dropId, data: body.data }); } catch { /* ignore */ }
-                    loadedAny = true;
-                } catch { /* ignore missing files */ }
+                for (const field of preloadFields) {
+                    const modelId = Number(row.objType?.[field]);
+                    if (!Number.isInteger(modelId) || modelId < 1000000 || seenModelIds.has(modelId)) continue;
+                    seenModelIds.add(modelId);
+                    if (CustomModelRegistry.get(modelId) && modelCache.extraModels.has(modelId)) continue;
+                    const relPath = itemModelPathsById.get(modelId);
+                    try {
+                        const body = relPath
+                            ? await callAuthoring(libraryModelPath(relPath))
+                            : await callAuthoring(assetBytesPath("model", modelId));
+                        if (cancelled || typeof body?.data !== "string") continue;
+                        const bytes = base64ToInt8Array(body.data);
+                        if (relPath) modelCache.registerLibraryBytes(relPath, bytes);
+                        modelCache.registerAssetBytes(modelId, bytes);
+                        try { CustomModelRegistry.register({ id: modelId, data: body.data }); } catch { /* ignore */ }
+                        loadedAny = true;
+                    } catch { /* ignore missing files */ }
+                }
             }
             if (!cancelled && loadedAny) setCustomIconRevision((rev) => rev + 1);
         })();
         return () => { cancelled = true; };
-    }, [authoring, callAuthoring, itemModelPathsById, modelCache, savedItemsDoc.items]);
+    }, [authoring, callAuthoring, itemModelPathsById, kind, modelCache, savedItemsDoc.items]);
 
     // Ensure raw bytes for any assigned library or unloaded asset model are loaded so preview & recolor work immediately.
     const allAssignedRefs = useMemo<ModelSlotRef[]>(() => {
@@ -612,6 +743,7 @@ export function CustomMakers({
         return [
             itemDraft.model, itemDraft.maleModel, itemDraft.maleModel1, itemDraft.maleModel2,
             itemDraft.femaleModel, itemDraft.femaleModel1, itemDraft.femaleModel2,
+            itemDraft.maleHeadModel, itemDraft.femaleHeadModel,
         ].filter((entry): entry is ModelSlotRef => entry !== null);
     }, [itemDraft, kind, npcDraft.chatheadModelIds, npcDraft.customChathead, npcDraft.modelIds]);
 
@@ -801,7 +933,7 @@ export function CustomMakers({
             setFrame(0);
             setBonusesUnlocked(hasEquipmentStats(loaded.bonuses));
             setActiveTab((tab) => {
-                if (tab === "models" || tab === "recolors") return "gameplay";
+                if (tab === "models") return "gameplay";
                 if (!isWeaponDraft(loaded) && (tab === "effects" || tab === "special")) return "gameplay";
                 return tab;
             });
@@ -958,6 +1090,8 @@ export function CustomMakers({
                 const latest = await callAuthoring("/custom-npcs") as SavedNpcsDoc;
                 const updated = await callAuthoring("/custom-npcs", { removeId: id, revision: latest.revision }) as SavedNpcsDoc;
                 setSavedNpcsDoc(updated);
+                CustomNpcAppearanceRegistry.set(id, null);
+                CustomNpcChatheadRegistry.set(id, null);
             }
             setStatus(`Removed custom ${kind} #${id} from ${fileName} — restart the server to apply.`);
             onSaved?.();
@@ -987,6 +1121,20 @@ export function CustomMakers({
         setPreviewResetKey((k) => k + 1);
         setError(null);
     }, [computeNextFreeItemId, computeNextFreeNpcId, kind, savedItemsDoc.items, savedNpcsDoc.npcs]);
+
+    const startNewGearedNpc = useCallback(() => {
+        setNpcScope("custom");
+        setRegularNpcLoaded(false);
+        const nextId = computeNextFreeNpcId(savedNpcsDoc.npcs);
+        const blank = enablePlayerAppearanceOnNpcDraft(createBlankNpcDraft(nextId), "male");
+        setNpcDraft(blank);
+        setNpcView("body");
+        setNpcAnimRole("idle");
+        setActiveTab("gear");
+        setPreviewResetKey((k) => k + 1);
+        setError(null);
+        setStatus(`Started new player-geared NPC #${nextId} — equip any weapons & gear below!`);
+    }, [computeNextFreeNpcId, savedNpcsDoc.npcs]);
 
     // Automatic search-as-you-type for Copy gameplay donor.
     const searchCopyDonor = useCallback(async (needle = copyQuery) => {
@@ -1149,6 +1297,7 @@ export function CustomMakers({
         return {
             modelIds: [id],
             direct: true,
+            exactCamera: itemScope === "custom",
             zoom2d: itemDraft.zoom2d,
             xan2d: itemDraft.xan2d,
             yan2d: itemDraft.yan2d,
@@ -1164,8 +1313,9 @@ export function CustomMakers({
             recolorTo: itemDraft.recolorTo,
             retextureFrom: itemDraft.retextureFrom,
             retextureTo: itemDraft.retextureTo,
+            textureEffects: itemDraft.textureEffects,
         };
-    }, [itemDraft, toPreviewId]);
+    }, [itemDraft, itemScope, toPreviewId]);
 
     // Item Worn spec (always displayed in panel 2 alongside Drop model; composes onto base player model with animations!)
     const itemWornSpec = useMemo<PreviewSpec | null>(() => {
@@ -1203,6 +1353,7 @@ export function CustomMakers({
                 recolorTo: itemDraft.recolorTo,
                 retextureFrom: itemDraft.retextureFrom,
                 retextureTo: itemDraft.retextureTo,
+                textureEffects: itemDraft.textureEffects,
             };
         }
         return {
@@ -1217,6 +1368,7 @@ export function CustomMakers({
             recolorTo: itemDraft.recolorTo,
             retextureFrom: itemDraft.retextureFrom,
             retextureTo: itemDraft.retextureTo,
+            textureEffects: itemDraft.textureEffects,
         };
     }, [activeItemAnim, frame, itemDraft, showBaseModel, showSpecialVfx, toPreviewId, wornView]);
 
@@ -1246,6 +1398,13 @@ export function CustomMakers({
             showSpecialVfx ? activeItemAnim.spotAnimId : undefined,
         );
     }, [activeItemAnim, activeNpcSeqId, client, isItemBasePreview, kind, showSpecialVfx]);
+
+    const previewNpcAppearance = useMemo(() => {
+        if (!npcDraft.playerAppearance) return null;
+        return hideNpcGearInPreview
+            ? { ...npcDraft.playerAppearance, equipment: {} }
+            : npcDraft.playerAppearance;
+    }, [hideNpcGearInPreview, npcDraft.playerAppearance]);
 
     const npcChatheadPreviewSpec = useMemo<PreviewSpec | null>(() => {
         if (npcDraft.customChathead) {
@@ -1282,23 +1441,45 @@ export function CustomMakers({
             };
         }
         const ids = npcDraft.chatheadModelIds.map(toPreviewId).filter((id): id is number => id !== null);
-        if (!ids.length) return null;
-        return {
-            modelIds: ids,
-            direct: true,
-            ambient: npcDraft.ambient,
-            contrast: npcDraft.contrast,
-            widthScale: npcDraft.widthScale,
-            heightScale: npcDraft.heightScale,
-            recolorFrom: npcDraft.recolorFrom,
-            recolorTo: npcDraft.recolorTo,
-            retextureFrom: npcDraft.retextureFrom,
-            retextureTo: npcDraft.retextureTo,
-        };
-    }, [frame, npcDraft, toPreviewId]);
+        if (ids.length) {
+            return {
+                modelIds: ids,
+                direct: true,
+                ambient: npcDraft.ambient,
+                contrast: npcDraft.contrast,
+                widthScale: npcDraft.widthScale,
+                heightScale: npcDraft.heightScale,
+                recolorFrom: npcDraft.recolorFrom,
+                recolorTo: npcDraft.recolorTo,
+                retextureFrom: npcDraft.retextureFrom,
+                retextureTo: npcDraft.retextureTo,
+            };
+        }
+        if (previewNpcAppearance) {
+            return {
+                modelIds: [],
+                npcAppearance: previewNpcAppearance,
+                npcAppearanceChathead: true,
+                ambient: npcDraft.ambient,
+                contrast: npcDraft.contrast,
+            };
+        }
+        return null;
+    }, [frame, npcDraft, previewNpcAppearance, toPreviewId]);
 
     const npcPreviewSpec = useMemo<PreviewSpec | null>(() => {
         if (npcView === "chathead") return npcChatheadPreviewSpec;
+        if (previewNpcAppearance) {
+            return {
+                modelIds: [],
+                npcAppearance: previewNpcAppearance,
+                ...(activeNpcSeqId !== undefined ? { sequenceId: activeNpcSeqId, sequenceFrame: frame } : {}),
+                ambient: npcDraft.ambient,
+                contrast: npcDraft.contrast,
+                widthScale: npcDraft.widthScale,
+                heightScale: npcDraft.heightScale,
+            };
+        }
         const ids = npcDraft.modelIds.map(toPreviewId).filter((id): id is number => id !== null);
         if (!ids.length) return null;
         return {
@@ -1355,8 +1536,10 @@ export function CustomMakers({
         const scan = () => {
             const ids = colorScanKey ? colorScanKey.split(",").map(Number) : [];
             const result = scanModelColors(client?.modelLoader, ids, modelCache.extraModels);
+            const scannedTextures = scanModelTextures(client?.modelLoader, ids, modelCache.extraModels);
             if (cancelled) return;
             setModelColorScan(result);
+            setModelTextureScan(scannedTextures);
             if (result.waiting) timer = window.setTimeout(scan, 500);
         };
         scan();
@@ -1372,6 +1555,63 @@ export function CustomMakers({
     const activeRecolorCount = useMemo(
         () => currentRecolorFrom.filter((from, i) => currentRecolorTo[i] !== undefined && currentRecolorTo[i] !== from).length,
         [currentRecolorFrom, currentRecolorTo],
+    );
+    const activeTextureEffectCount = kind === "item" ? itemDraft.textureEffects.length : 0;
+    const itemDynamicAtlasSlotCount = useMemo(() => {
+        if (kind !== "item") return 0;
+        const keys = new Set<string>();
+        for (const eff of itemDraft.textureEffects) {
+            if (!isNativeCacheTextureEffect(eff)) keys.add(itemTextureEffectDynamicKey(eff));
+        }
+        return keys.size;
+    }, [itemDraft.textureEffects, kind]);
+    const itemNativeTextureSlots = useMemo(() => {
+        if (kind !== "item") return [];
+        const ids = new Set<number>(modelTextureScan);
+        for (const eff of itemDraft.textureEffects) {
+            if (eff.target === "texture") ids.add(eff.slot);
+        }
+        return [...ids].sort((a, b) => a - b);
+    }, [itemDraft.textureEffects, kind, modelTextureScan]);
+
+    const getSlotTextureEffect = useCallback(
+        (target: ItemTextureEffectTarget, slot: number): ItemTextureEffect | null =>
+            itemDraft.textureEffects.find((entry) => entry.target === target && entry.slot === slot) ?? null,
+        [itemDraft.textureEffects],
+    );
+
+    const setSlotTextureEffect = useCallback(
+        (target: ItemTextureEffectTarget, slot: number, next: ItemTextureEffect | null) => {
+            setItemDraft((current) => {
+                const filtered = current.textureEffects.filter((entry) => !(entry.target === target && entry.slot === slot));
+                return {
+                    ...current,
+                    textureEffects: next ? [...filtered, { ...next, target, slot }] : filtered,
+                };
+            });
+        },
+        [],
+    );
+
+    const applyTextureEffectToAllColorSlots = useCallback(
+        (sourceEffect: ItemTextureEffect) => {
+            const colorSlots = [...new Set(recolorPairs.map((p) => p.from))];
+            if (!colorSlots.length) return;
+            setItemDraft((current) => {
+                const nonColor = current.textureEffects.filter((entry) => entry.target !== "color");
+                const applied = colorSlots.map((slot) => ({
+                    ...sourceEffect,
+                    target: "color" as const,
+                    slot,
+                    ...(sourceEffect.colours ? { colours: [...sourceEffect.colours] } : {}),
+                    ...(sourceEffect.scroll ? { scroll: [sourceEffect.scroll[0], sourceEffect.scroll[1]] as [number, number] } : {}),
+                    ...(sourceEffect.scale ? { scale: [sourceEffect.scale[0], sourceEffect.scale[1]] as [number, number] } : {}),
+                    ...(sourceEffect.offset ? { offset: [sourceEffect.offset[0], sourceEffect.offset[1]] as [number, number] } : {}),
+                }));
+                return { ...current, textureEffects: [...nonColor, ...applied] };
+            });
+        },
+        [recolorPairs],
     );
 
     const setRecolors = (nextFrom: number[], nextTo: number[]) => {
@@ -1404,7 +1644,9 @@ export function CustomMakers({
                     appliedLive?: boolean;
                 };
                 if (Array.isArray(result.edited)) setEditedRegularItems(result.edited);
-                setStatus(`Overwrote regular item #${payload.id} (${itemDraft.name}) in item-gameplay.json${result.appliedLive ? " — stats and weapon effects applied live!" : "."}`);
+                CustomItemTextureRegistry.set(payload.id, result.saved?.textureEffects ?? payload.textureEffects);
+                setCustomIconRevision((rev) => rev + 1);
+                setStatus(`Overwrote regular item #${payload.id} (${itemDraft.name}) in item-gameplay.json${result.appliedLive ? " — stats, weapon effects, and texture effects applied live!" : "."}`);
             } else if (kind === "item") {
                 const latest = await callAuthoring("/custom-items") as SavedItemsDoc;
                 const existed = latest.items.some((entry) => entry.id === itemDraft.id);
@@ -1414,6 +1656,8 @@ export function CustomMakers({
                     revision: latest.revision,
                 }) as SavedItemsDoc & { saved?: CustomItemJsonRow };
                 setSavedItemsDoc({ items: result.items, revision: result.revision });
+                CustomItemTextureRegistry.set(payload.id, result.saved?.textureEffects ?? payload.textureEffects);
+                setCustomIconRevision((rev) => rev + 1);
                 const assignedModels = Object.entries(result.saved?.models ?? {}).map(([id, file]) => `${file} → #${id}`);
                 const modelNote = assignedModels.length ? ` (models: ${assignedModels.join(", ")})` : "";
                 setStatus(`${existed ? "Overwrote" : "Added"} custom item #${payload.id} (${String(payload.objType.name)}) in custom-items.json${modelNote} — restart the server to apply in-game.`);
@@ -1438,6 +1682,7 @@ export function CustomMakers({
                 }) as SavedNpcsDoc & { saved?: CustomNpcJsonRow };
                 setSavedNpcsDoc({ npcs: result.npcs, revision: result.revision });
                 CustomNpcChatheadRegistry.set(payload.id, result.saved?.chathead ?? payload.chathead ?? null);
+                CustomNpcAppearanceRegistry.set(payload.id, result.saved?.playerAppearance ?? payload.playerAppearance ?? null);
                 const assignedModels = Object.entries(result.saved?.models ?? {}).map(([id, file]) => `${file} → #${id}`);
                 const modelNote = assignedModels.length ? ` (models: ${assignedModels.join(", ")})` : "";
                 setStatus(`${existed ? "Overwrote" : "Added"} custom NPC #${payload.id} (${String(payload.npcType.name)}) in custom-npcs.json${modelNote} — restart the server to apply in-game.`);
@@ -1463,6 +1708,7 @@ export function CustomMakers({
                         recolorTo: Array.isArray(obj.recolorTo) ? (obj.recolorTo as number[]) : undefined,
                         retextureFrom: Array.isArray(obj.retextureFrom) ? (obj.retextureFrom as number[]) : undefined,
                         retextureTo: Array.isArray(obj.retextureTo) ? (obj.retextureTo as number[]) : undefined,
+                        textureEffects: Array.isArray(row.textureEffects) ? row.textureEffects : undefined,
                         zoom2d: Number.isFinite(obj.zoom2d) ? Number(obj.zoom2d) : undefined,
                         xan2d: Number.isFinite(obj.xan2d) ? Number(obj.xan2d) : undefined,
                         yan2d: Number.isFinite(obj.yan2d) ? Number(obj.yan2d) : undefined,
@@ -1489,14 +1735,16 @@ export function CustomMakers({
             id: row.id,
             name: String(row.npcType?.name ?? "Unnamed"),
             dropModel: null as DropModelIconSpec | null,
+            isGeared: Boolean(row.playerAppearance),
             onOpen: () => void loadSavedNpc(row, false),
             onDuplicate: () => void loadSavedNpc(row, true),
         }));
     }, [kind, loadSavedItem, loadSavedNpc, modelCache.extraModels, savedItemsDoc.items, savedNpcsDoc.npcs]);
 
-    /** Live drop-model icon spec for the currently edited custom item (uses its drop model as its default icon). */
+    /** Live drop-model icon spec for the currently edited item (reflects recolors and texture effects live). */
     const activeCustomDropIcon = useMemo<DropModelIconSpec | null>(() => {
-        if (kind !== "item" || itemScope !== "custom" || !itemDraft.model) return null;
+        if (kind !== "item" || !itemDraft.model) return null;
+        if (itemScope !== "custom" && itemDraft.textureEffects.length === 0) return null;
         const resolvedId = modelCache.previewIdFor(itemDraft.model);
         if (resolvedId === null) return null;
         return {
@@ -1506,6 +1754,7 @@ export function CustomMakers({
             recolorTo: itemDraft.recolorTo,
             retextureFrom: itemDraft.retextureFrom,
             retextureTo: itemDraft.retextureTo,
+            textureEffects: itemDraft.textureEffects,
             zoom2d: itemDraft.zoom2d,
             xan2d: itemDraft.xan2d,
             yan2d: itemDraft.yan2d,
@@ -1691,7 +1940,7 @@ export function CustomMakers({
                         className={`maker-scope-tab ${itemScope === "regular" ? "is-selected" : ""}`}
                         onClick={() => {
                             setItemScope("regular");
-                            if (activeTab === "models" || activeTab === "recolors") setActiveTab("gameplay");
+                            if (activeTab === "models") setActiveTab("gameplay");
                         }}
                     >
                         Regular Items
@@ -1784,6 +2033,7 @@ export function CustomMakers({
                                     <ItemIcon client={client} clientReady={clientReady} itemId={entry.id} size={22} />
                                     <span className="cache-editor-result-id">#{entry.id}</span>
                                     <span className="cache-editor-result-name">{entry.name}</span>
+                                    {"isGeared" in entry && entry.isGeared ? <span className="maker-tab-badge">Gear</span> : null}
                                     {entry.effectsCount > 0 ? <span className="maker-tab-badge">{entry.effectsCount} fx</span> : null}
                                 </button>
                             </div>
@@ -1843,6 +2093,7 @@ export function CustomMakers({
                                 <button type="button" className="maker-saved-row-main" onClick={() => void loadRegularNpc(entry.id)}>
                                     <span className="cache-editor-result-id">#{entry.id}</span>
                                     <span className="cache-editor-result-name">{entry.name}</span>
+                                    {"isGeared" in entry && entry.isGeared ? <span className="maker-tab-badge">Gear</span> : null}
                                     {entry.hasChathead ? <span className="maker-tab-badge">Head</span> : null}
                                     {entry.combatLevel !== undefined ? <span className="maker-tab-badge">Lv {entry.combatLevel}</span> : null}
                                 </button>
@@ -1860,7 +2111,19 @@ export function CustomMakers({
                             <span className="cache-editor-eyebrow">{kind === "npc" ? "CUSTOM NPC MAKER" : "CUSTOM ITEM MAKER"}</span>
                             <strong>{kind === "npc" ? "My custom NPCs" : "My custom items"}</strong>
                         </div>
-                        <button type="button" className="cache-editor-create-button" onClick={startNewBlank}>+ New</button>
+                        <div className="maker-sidebar-head-actions">
+                            {kind === "npc" ? (
+                                <button
+                                    type="button"
+                                    className="cache-editor-secondary-button maker-mini-btn"
+                                    title="Create a new humanoid NPC equipped with player gear and weapons"
+                                    onClick={startNewGearedNpc}
+                                >
+                                    + Geared
+                                </button>
+                            ) : null}
+                            <button type="button" className="cache-editor-create-button" onClick={startNewBlank}>+ New</button>
+                        </div>
                     </div>
 
                     <div className="maker-saved-list">
@@ -1879,6 +2142,7 @@ export function CustomMakers({
                                     ) : null}
                                     <span className="cache-editor-result-id">#{entry.id}</span>
                                     <span className="cache-editor-result-name">{entry.name}</span>
+                                    {"isGeared" in entry && entry.isGeared ? <span className="maker-tab-badge">Gear</span> : null}
                                 </button>
                                 <button type="button" className="maker-saved-duplicate" title={`Duplicate ${kind} #${entry.id} to a new ID`} aria-label={`Duplicate ${kind} ${entry.id}`} onClick={entry.onDuplicate}>Copy</button>
                                 <button type="button" className="maker-saved-delete" title={`Delete from ${kind === "item" ? "custom-items.json" : "custom-npcs.json"}`} aria-label={`Delete ${kind} ${entry.id}`} onClick={() => void deleteSavedEntry(entry.id, entry.name)}>×</button>
@@ -1971,7 +2235,15 @@ export function CustomMakers({
     const weaponOnlyTabs: ReadonlyArray<{ id: MakerTab; label: string; badge?: string }> = isItemWeapon
         ? [
             { id: "effects", label: "Weapon Effects", ...(activeEffectCount > 0 ? { badge: String(activeEffectCount) } : {}) },
-            { id: "special", label: "Special Attack", ...(itemDraft.specialFrom > 0 ? { badge: `${itemDraft.specialEnergy}%` } : {}) },
+            {
+                id: "special",
+                label: "Special Attack",
+                ...(itemDraft.specialCustom
+                    ? { badge: `Custom · ${itemDraft.specialEnergy}%` }
+                    : itemDraft.specialFrom > 0
+                        ? { badge: `${itemDraft.specialEnergy}%` }
+                        : {}),
+            },
         ]
         : [];
 
@@ -1981,13 +2253,14 @@ export function CustomMakers({
                 { id: "gameplay", label: "Equipment & Stats" },
                 ...weaponOnlyTabs,
                 { id: "secondary", label: "Value & Examine" },
+                { id: "recolors", label: "Colors & Textures", ...(activeTextureEffectCount > 0 ? { badge: String(activeTextureEffectCount) } : {}) },
             ]
             : [
                 { id: "models", label: "Models & Identity" },
                 { id: "gameplay", label: "Equipment & Stats" },
                 ...weaponOnlyTabs,
                 { id: "secondary", label: "Value & Camera" },
-                { id: "recolors", label: "Recolors", ...(activeRecolorCount > 0 ? { badge: String(activeRecolorCount) } : {}) },
+                { id: "recolors", label: "Colors & Textures", ...(activeRecolorCount + activeTextureEffectCount > 0 ? { badge: String(activeRecolorCount + activeTextureEffectCount) } : {}) },
             ])
         : (isEditingRegularNpc
             ? [
@@ -1997,9 +2270,33 @@ export function CustomMakers({
             ]
             : [
                 { id: "models", label: "Models & Identity" },
+                {
+                    id: "gear",
+                    label: "Gear & Weapons",
+                    ...(npcDraft.playerAppearance
+                        ? { badge: String(equippedSlotCount(npcDraft.playerAppearance)) }
+                        : {}),
+                },
+                {
+                    id: "makeover",
+                    label: "Makeover",
+                    ...(npcDraft.playerAppearance
+                        ? { badge: npcDraft.playerAppearance.gender === "female" ? "B" : "A" }
+                        : {}),
+                },
                 { id: "gameplay", label: "Combat & Stats" },
                 { id: "secondary", label: "Animations" },
-                { id: "chathead", label: "Chathead", ...(npcDraft.customChathead ? { badge: "Custom" } : npcDraft.chatheadModelIds.length > 0 ? { badge: String(npcDraft.chatheadModelIds.length) } : {}) },
+                {
+                    id: "chathead",
+                    label: "Chathead",
+                    ...(npcDraft.customChathead
+                        ? { badge: "Custom" }
+                        : npcDraft.chatheadModelIds.length > 0
+                            ? { badge: String(npcDraft.chatheadModelIds.length) }
+                            : npcDraft.playerAppearance
+                                ? { badge: "Player" }
+                                : {}),
+                },
                 { id: "recolors", label: "Recolors", ...(activeRecolorCount > 0 ? { badge: String(activeRecolorCount) } : {}) },
             ]);
 
@@ -2093,6 +2390,51 @@ export function CustomMakers({
                                     client={client}
                                     clientReady={clientReady}
                                     resetKey={previewResetKey}
+                                    cameraSync={!isEditingRegularItem ? {
+                                        value: {
+                                            zoom2d: itemDraft.zoom2d,
+                                            xan2d: itemDraft.xan2d,
+                                            yan2d: itemDraft.yan2d,
+                                            zan2d: itemDraft.zan2d,
+                                            offsetX2d: itemDraft.offsetX2d,
+                                            offsetY2d: itemDraft.offsetY2d,
+                                        },
+                                        onChange: (nextCam) => setItemDraft((c) => ({
+                                            ...c,
+                                            zoom2d: nextCam.zoom2d,
+                                            xan2d: nextCam.xan2d,
+                                            yan2d: nextCam.yan2d,
+                                            zan2d: nextCam.zan2d,
+                                            offsetX2d: nextCam.offsetX2d,
+                                            offsetY2d: nextCam.offsetY2d,
+                                        })),
+                                    } : undefined}
+                                    headerRight={!isEditingRegularItem ? (
+                                        <span className="maker-texfx-badge is-native" title="Dragging or zooming this preview updates zoom2d, xan2d, yan2d, zan2d, offsetX2d, and offsetY2d saved to the server">
+                                            Syncs to server
+                                        </span>
+                                    ) : undefined}
+                                    footerExtra={!isEditingRegularItem && itemDraft.model ? (
+                                        <div className="maker-drop-camera-bar" aria-label="Live inventory display dimensions">
+                                            <div className="maker-inv-slot-preview" title="Live 36×32 in-game inventory icon">
+                                                <ItemIcon
+                                                    client={client}
+                                                    clientReady={clientReady}
+                                                    itemId={itemDraft.id}
+                                                    dropModel={activeCustomDropIcon}
+                                                    refreshKey={customIconRevision}
+                                                    size={36}
+                                                />
+                                            </div>
+                                            <div className="maker-drop-camera-readout">
+                                                <span>Zoom <strong>{itemDraft.zoom2d}</strong></span>
+                                                <span>Tilt <strong>{itemDraft.xan2d}</strong></span>
+                                                <span>Turn <strong>{itemDraft.yan2d}</strong></span>
+                                                <span>Roll <strong>{itemDraft.zan2d}</strong></span>
+                                                <span>Off <strong>{itemDraft.offsetX2d},{itemDraft.offsetY2d}</strong></span>
+                                            </div>
+                                        </div>
+                                    ) : undefined}
                                 />
                                 <LiveModelViewport
                                     title="Worn model"
@@ -2302,10 +2644,16 @@ export function CustomMakers({
                                     npcView === "chathead"
                                         ? (npcDraft.customChathead
                                             ? `Custom (${npcDraft.customChathead.source === "body" ? "from body" : `${npcDraft.customChathead.modelIds.length} model(s)`})`
-                                            : `${npcDraft.chatheadModelIds.length} native model(s)`)
-                                        : `${npcDraft.modelIds.length} model(s)`
+                                            : npcDraft.chatheadModelIds.length > 0
+                                                ? `${npcDraft.chatheadModelIds.length} native model(s)`
+                                                : npcDraft.playerAppearance
+                                                    ? `Player chathead (${npcDraft.playerAppearance.gender})`
+                                                    : "0 native models")
+                                        : npcDraft.playerAppearance
+                                            ? `${hideNpcGearInPreview ? "Base look (gear hidden)" : `Player gear · ${equippedSlotCount(npcDraft.playerAppearance)} equipped`} (${npcDraft.playerAppearance.gender === "female" ? "Type B" : "Type A"} · ${MAKEOVER_SKIN_COLORS[npcDraft.playerAppearance.colors[4] ?? 0]?.label ?? "Skin"})`
+                                            : `${npcDraft.modelIds.length} model(s)`
                                 }
-                                emptyText={npcView === "chathead" ? "No chathead yet — create one from this NPC's body model below." : "Add a body model to preview."}
+                                emptyText={npcView === "chathead" ? "No chathead yet — create one from this NPC's body model below." : "Add a body model or switch to Gear & Weapons to preview."}
                                 size={290}
                                 kind="npc"
                                 id={npcDraft.id}
@@ -2315,9 +2663,21 @@ export function CustomMakers({
                                 clientReady={clientReady}
                                 resetKey={`${previewResetKey}:${npcView}`}
                                 headerRight={
-                                    <div className="maker-segmented-mini" role="group" aria-label="NPC view">
-                                        <button type="button" className={`maker-seg-btn ${npcView === "body" ? "is-selected" : ""}`} onClick={() => setNpcView("body")}>Body</button>
-                                        <button type="button" className={`maker-seg-btn ${npcView === "chathead" ? "is-selected" : ""}`} onClick={() => setNpcView("chathead")}>Chathead</button>
+                                    <div className="maker-worn-header-controls">
+                                        {npcDraft.playerAppearance && equippedSlotCount(npcDraft.playerAppearance) > 0 ? (
+                                            <button
+                                                type="button"
+                                                className={`maker-seg-btn ${hideNpcGearInPreview ? "is-selected" : ""}`}
+                                                title="Toggle hiding equipped gear in the preview so you can inspect Makeover Mage hair, face, skin, and base clothes"
+                                                onClick={() => setHideNpcGearInPreview((hidden) => !hidden)}
+                                            >
+                                                {hideNpcGearInPreview ? "Show gear" : "Hide gear"}
+                                            </button>
+                                        ) : null}
+                                        <div className="maker-segmented-mini" role="group" aria-label="NPC view">
+                                            <button type="button" className={`maker-seg-btn ${npcView === "body" ? "is-selected" : ""}`} onClick={() => setNpcView("body")}>Body</button>
+                                            <button type="button" className={`maker-seg-btn ${npcView === "chathead" ? "is-selected" : ""}`} onClick={() => setNpcView("chathead")}>Chathead</button>
+                                        </div>
                                     </div>
                                 }
                                 footerExtra={npcView === "body" ? (
@@ -2428,8 +2788,58 @@ export function CustomMakers({
                                         </div>
                                     </section>
 
-                                    {renderNpcModelList("Body models (modelIds)", npcDraft.modelIds, (next) => setNpcDraft((c) => ({ ...c, modelIds: next })))}
-                                    {renderNpcModelList("Chathead models (chatheadModelIds)", npcDraft.chatheadModelIds, (next) => setNpcDraft((c) => ({ ...c, chatheadModelIds: next })))}
+                                    <section className="maker-card">
+                                        <div className="maker-card-header">
+                                            <div>
+                                                <h3>Appearance Mode</h3>
+                                                <p className="cache-editor-help">
+                                                    Build a standard monster from raw model IDs, or create a humanoid NPC equipped with any player armour, weapons, hair, and colors.
+                                                </p>
+                                            </div>
+                                            <div className="maker-segmented-mini" role="group" aria-label="NPC appearance mode">
+                                                <button
+                                                    type="button"
+                                                    className={`maker-seg-btn ${!npcDraft.playerAppearance ? "is-selected" : ""}`}
+                                                    onClick={() => setNpcDraft((c) => ({ ...c, playerAppearance: null }))}
+                                                >
+                                                    Model IDs
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className={`maker-seg-btn ${npcDraft.playerAppearance ? "is-selected" : ""}`}
+                                                    onClick={() => {
+                                                        setNpcDraft((c) => enablePlayerAppearanceOnNpcDraft(c, "male"));
+                                                        setActiveTab("gear");
+                                                    }}
+                                                >
+                                                    Player Gear &amp; Weapons
+                                                </button>
+                                            </div>
+                                        </div>
+                                        {npcDraft.playerAppearance ? (
+                                            <div className="cache-editor-selected-base">
+                                                <div>
+                                                    <span className="cache-editor-asset-badge">Player Gear Mode</span>
+                                                    <strong>{equippedSlotCount(npcDraft.playerAppearance)} equipped item(s) · {npcDraft.playerAppearance.gender}</strong>
+                                                    <span>Renders live with OSRS player models, weapon animations, and player-style chathead.</span>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    className="cache-editor-create-button"
+                                                    onClick={() => setActiveTab("gear")}
+                                                >
+                                                    Open Gear &amp; Weapons
+                                                </button>
+                                            </div>
+                                        ) : null}
+                                    </section>
+
+                                    {!npcDraft.playerAppearance ? (
+                                        <>
+                                            {renderNpcModelList("Body models (modelIds)", npcDraft.modelIds, (next) => setNpcDraft((c) => ({ ...c, modelIds: next })))}
+                                            {renderNpcModelList("Chathead models (chatheadModelIds)", npcDraft.chatheadModelIds, (next) => setNpcDraft((c) => ({ ...c, chatheadModelIds: next })))}
+                                        </>
+                                    ) : null}
 
                                     <section className="maker-card">
                                         <h3>Right-click actions & flags</h3>
@@ -2465,6 +2875,136 @@ export function CustomMakers({
                                             ))}
                                         </div>
                                     </section>
+                                </div>
+                            ) : null}
+
+                            {kind === "npc" && activeTab === "gear" ? (
+                                <div className="maker-stack">
+                                    {!npcDraft.playerAppearance ? (
+                                        <section className="maker-card">
+                                            <div className="maker-card-header">
+                                                <div>
+                                                    <h3>Player Gear &amp; Weapons Builder</h3>
+                                                    <p className="cache-editor-help">
+                                                        Turn this custom NPC into a humanoid character that wears any OSRS or custom armour, capes, helms, shields, and weapons — just like an actual player.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div className="maker-chip-row">
+                                                <button
+                                                    type="button"
+                                                    className="cache-editor-create-button"
+                                                    onClick={() => {
+                                                        setNpcDraft((c) => enablePlayerAppearanceOnNpcDraft(c, "male"));
+                                                        setNpcView("body");
+                                                    }}
+                                                >
+                                                    Enable Player Gear (Male)
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="cache-editor-secondary-button"
+                                                    onClick={() => {
+                                                        setNpcDraft((c) => enablePlayerAppearanceOnNpcDraft(c, "female"));
+                                                        setNpcView("body");
+                                                    }}
+                                                >
+                                                    Enable Player Gear (Female)
+                                                </button>
+                                            </div>
+                                        </section>
+                                    ) : (
+                                        <>
+                                            <section className="maker-card">
+                                                <div className="maker-card-header">
+                                                    <div>
+                                                        <h3>Player-Geared NPC Active</h3>
+                                                        <p className="cache-editor-help">
+                                                            Body models are composed dynamically from the equipped gear and body kits below (supports both OSRS and custom items).
+                                                        </p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        className="cache-editor-secondary-button maker-mini-btn"
+                                                        onClick={() => setNpcDraft((c) => ({ ...c, playerAppearance: null }))}
+                                                    >
+                                                        Switch back to Model IDs
+                                                    </button>
+                                                </div>
+                                            </section>
+                                            <NpcGearBuilder
+                                                appearance={npcDraft.playerAppearance}
+                                                client={client}
+                                                clientReady={clientReady}
+                                                contentBase={contentBase}
+                                                customItems={savedItemsDoc.items}
+                                                autoSyncWeaponAnims={autoSyncNpcWeaponAnims}
+                                                onToggleAutoSyncWeaponAnims={setAutoSyncNpcWeaponAnims}
+                                                onChange={(nextAppearance) => setNpcDraft((c) => ({ ...c, playerAppearance: nextAppearance }))}
+                                                onWeaponSynced={(gameplay, weaponName) => {
+                                                    setNpcDraft((c) => applyWeaponGameplayToNpcDraft(c, gameplay));
+                                                    if (weaponName) {
+                                                        setStatus(`Synced animations & attack style from ${weaponName}.`);
+                                                    }
+                                                }}
+                                                onPresetApplied={(preset) => {
+                                                    setNpcDraft((c) => ({ ...c, attackType: preset.attackType }));
+                                                }}
+                                                onOpenMakeover={() => setActiveTab("makeover")}
+                                            />
+                                        </>
+                                    )}
+                                </div>
+                            ) : null}
+
+                            {kind === "npc" && activeTab === "makeover" ? (
+                                <div className="maker-stack">
+                                    {!npcDraft.playerAppearance ? (
+                                        <section className="maker-card">
+                                            <div className="maker-card-header">
+                                                <div>
+                                                    <h3>Makeover Mage Studio</h3>
+                                                    <p className="cache-editor-help">
+                                                        Enable Player Gear &amp; Makeover mode to customize this NPC&apos;s body type, pronouns, skin tone (including Halloween &amp; special skins), hairstyles, facial hair, and base clothing.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div className="maker-chip-row">
+                                                <button
+                                                    type="button"
+                                                    className="cache-editor-create-button"
+                                                    onClick={() => {
+                                                        setNpcDraft((c) => enablePlayerAppearanceOnNpcDraft(c, "male"));
+                                                        setNpcView("body");
+                                                    }}
+                                                >
+                                                    Start Makeover (Body Type A · Male)
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="cache-editor-secondary-button"
+                                                    onClick={() => {
+                                                        setNpcDraft((c) => enablePlayerAppearanceOnNpcDraft(c, "female"));
+                                                        setNpcView("body");
+                                                    }}
+                                                >
+                                                    Start Makeover (Body Type B · Female)
+                                                </button>
+                                            </div>
+                                        </section>
+                                    ) : (
+                                        <NpcMakeoverPanel
+                                            appearance={npcDraft.playerAppearance}
+                                            client={client}
+                                            clientReady={clientReady}
+                                            contentBase={contentBase}
+                                            hideGearInPreview={hideNpcGearInPreview}
+                                            onToggleHideGear={setHideNpcGearInPreview}
+                                            npcView={npcView}
+                                            onChangeNpcView={setNpcView}
+                                            onChange={(nextAppearance) => setNpcDraft((c) => ({ ...c, playerAppearance: nextAppearance }))}
+                                        />
+                                    )}
                                 </div>
                             ) : null}
 
@@ -2693,7 +3233,9 @@ export function CustomMakers({
                                                 <p className="cache-editor-help">
                                                     {npcDraft.chatheadModelIds.length > 0
                                                         ? `This NPC currently uses its ${npcDraft.chatheadModelIds.length} native OSRS chathead model(s). You can still override it with a custom framed chathead below.`
-                                                        : "This NPC has no native chathead model (its dialogue head box is blank in-game). Create one from its body model or pick any custom model:"}
+                                                        : npcDraft.playerAppearance
+                                                            ? "This player-geared NPC automatically renders an OSRS player-style dialogue chathead using its equipped helmet/hat, hair, beard, and skin color. You can also override it with a custom model below."
+                                                            : "This NPC has no native chathead model (its dialogue head box is blank in-game). Create one from its body model or pick any custom model:"}
                                                 </p>
                                                 <div className="maker-chip-row">
                                                     <button
@@ -2913,22 +3455,52 @@ export function CustomMakers({
                                     <section className="maker-card">
                                         <div className="maker-card-header">
                                             <h3>Item models (cache, assets & unloaded library .dat)</h3>
-                                            <button
-                                                type="button"
-                                                className="cache-editor-secondary-button"
-                                                onClick={() => setItemDraft((c) => ({
-                                                    ...c,
-                                                    femaleModel: c.maleModel,
-                                                    femaleModel1: c.maleModel1,
-                                                    femaleModel2: c.maleModel2,
-                                                    womanwearXOff: c.manwearXOff,
-                                                    womanwearYOff: c.manwearYOff,
-                                                    womanwearZOff: c.manwearZOff,
-                                                }))}
-                                            >
-                                                Copy Male → Female
-                                            </button>
+                                            <div className="maker-effect-card-actions">
+                                                <button
+                                                    type="button"
+                                                    className="cache-editor-create-button maker-mini-btn"
+                                                    onClick={() => setShowPairUploader((open) => !open)}
+                                                >
+                                                    {showPairUploader ? "Hide pair upload" : "+ Upload drop.dat + equip.dat"}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="cache-editor-secondary-button"
+                                                    onClick={() => setItemDraft((c) => ({
+                                                        ...c,
+                                                        femaleModel: c.maleModel,
+                                                        femaleModel1: c.maleModel1,
+                                                        femaleModel2: c.maleModel2,
+                                                        womanwearXOff: c.manwearXOff,
+                                                        womanwearYOff: c.manwearYOff,
+                                                        womanwearZOff: c.manwearZOff,
+                                                    }))}
+                                                >
+                                                    Copy Male → Female
+                                                </button>
+                                            </div>
                                         </div>
+                                        {showPairUploader ? (
+                                            <ItemModelPairUploader
+                                                authoring={authoring}
+                                                modelCache={modelCache}
+                                                defaultName={itemDraft.name}
+                                                actionLabel="Upload & apply drop.dat + equip.dat"
+                                                onCancel={() => setShowPairUploader(false)}
+                                                onUploaded={(pair: UploadedItemModelPair) => {
+                                                    setItemDraft((c) => ({
+                                                        ...c,
+                                                        model: pair.dropRef,
+                                                        maleModel: pair.equipRef,
+                                                        femaleModel: pair.equipRef,
+                                                    }));
+                                                    setShowPairUploader(false);
+                                                    setCustomIconRevision((rev) => rev + 1);
+                                                    setStatus(`Uploaded data/models/${pair.folder}/ (drop.dat + equip.dat) and assigned to Drop & Worn slots.`);
+                                                    onSaved?.();
+                                                }}
+                                            />
+                                        ) : null}
                                         <div className="maker-model-list">
                                             {renderItemModelRow("Inventory / Drop model", itemDraft.model, (next) => setItemDraft((c) => ({ ...c, model: next })))}
                                             {renderItemModelRow("Male worn (primary)", itemDraft.maleModel, (next) => setItemDraft((c) => ({ ...c, maleModel: next })))}
@@ -3806,29 +4378,98 @@ export function CustomMakers({
                                 <div className="maker-stack">
                                     <section className="maker-card">
                                         <div className="maker-card-header">
-                                            <h3>Special Attack (listed by weapon name)</h3>
-                                            {itemDraft.specialFrom > 0 ? (
+                                            <div>
+                                                <h3>Special Attack Mode</h3>
+                                                <p className="cache-editor-help">
+                                                    Borrow a weapon&apos;s stock special as-is, or build a <strong>Custom Special Attack</strong> with your own buffs &amp; conditions while using any weapon&apos;s animation as a template.
+                                                </p>
+                                            </div>
+                                            <div className="maker-effect-card-actions">
+                                                <div className="maker-segmented-mini" role="group" aria-label="Special attack mode">
+                                                    <button
+                                                        type="button"
+                                                        className={`maker-seg-btn ${!itemDraft.specialCustom ? "is-selected" : ""}`}
+                                                        onClick={() => setItemDraft((c) => ({ ...c, specialCustom: null }))}
+                                                    >
+                                                        Stock Template
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className={`maker-seg-btn ${itemDraft.specialCustom ? "is-selected" : ""}`}
+                                                        onClick={() => setItemDraft((c) => ({
+                                                            ...c,
+                                                            specialCustom: c.specialCustom ?? createDefaultCustomSpecial(
+                                                                c.weaponInterface.includes("BOW") || c.weaponInterface.includes("CROSSBOW") || c.weaponInterface.includes("DART") || c.weaponInterface.includes("BLOWPIPE")
+                                                                    ? "ranged"
+                                                                    : c.weaponInterface.includes("STAFF") || c.weaponInterface.includes("WAND")
+                                                                        ? "magic"
+                                                                        : "melee",
+                                                            ),
+                                                        }))}
+                                                    >
+                                                        Custom (Buffs &amp; Conditions)
+                                                    </button>
+                                                </div>
+                                                {itemDraft.specialFrom > 0 || itemDraft.specialCustom ? (
+                                                    <button
+                                                        type="button"
+                                                        className="cache-editor-secondary-button"
+                                                        onClick={() => {
+                                                            setItemDraft((c) => ({ ...c, specialFrom: -1, specialCustom: null }));
+                                                            setPreviewSpecialWeapon(null);
+                                                            setItemAnimKey((current) => (current === "special" ? "idle" : current));
+                                                            setFrame(0);
+                                                        }}
+                                                    >
+                                                        Clear special
+                                                    </button>
+                                                ) : null}
+                                            </div>
+                                        </div>
+                                    </section>
+
+                                    {itemDraft.specialCustom ? (
+                                        <SpecialAttackCustomizer
+                                            config={itemDraft.specialCustom}
+                                            energy={itemDraft.specialEnergy}
+                                            templateWeaponName={selectedSpecialWeapon?.name ?? null}
+                                            templateFrom={itemDraft.specialFrom}
+                                            onChange={(nextCustom) => setItemDraft((c) => ({ ...c, specialCustom: nextCustom }))}
+                                            onEnergyChange={(nextEnergy) => setItemDraft((c) => ({ ...c, specialEnergy: nextEnergy }))}
+                                            onApplyPreset={({ config, energy, templateFrom }) => {
+                                                setItemDraft((c) => ({
+                                                    ...c,
+                                                    specialCustom: config,
+                                                    specialEnergy: energy,
+                                                    ...(templateFrom ? { specialFrom: templateFrom } : {}),
+                                                }));
+                                            }}
+                                            onDisableCustom={() => setItemDraft((c) => ({ ...c, specialCustom: null }))}
+                                        />
+                                    ) : null}
+
+                                    <section className="maker-card">
+                                        <div className="maker-card-header">
+                                            <h3>{itemDraft.specialCustom ? "Animation & Graphic Template (listed by weapon name)" : "Special Attack (listed by weapon name)"}</h3>
+                                            {itemDraft.specialCustom && itemDraft.specialFrom > 0 ? (
                                                 <button
                                                     type="button"
-                                                    className="cache-editor-secondary-button"
-                                                    onClick={() => {
-                                                        setItemDraft((c) => ({ ...c, specialFrom: -1 }));
-                                                        setPreviewSpecialWeapon(null);
-                                                        setItemAnimKey((current) => (current === "special" ? "idle" : current));
-                                                        setFrame(0);
-                                                    }}
+                                                    className="cache-editor-secondary-button maker-mini-btn"
+                                                    onClick={() => setItemDraft((c) => ({ ...c, specialFrom: -1 }))}
                                                 >
-                                                    Clear special
+                                                    Clear template
                                                 </button>
                                             ) : null}
                                         </div>
                                         <p className="cache-editor-help">
-                                            Choose any weapon with a registered special attack below. Filter automatically by typing the weapon name or item ID.
+                                            {itemDraft.specialCustom
+                                                ? "Pick any OSRS special weapon below to reuse its special attack animation & graphic as your visual template. Your custom multipliers, conditions, and buffs above control its combat effects."
+                                                : "Choose any weapon with a registered special attack below. Filter automatically by typing the weapon name or item ID."}
                                         </p>
                                         {itemDraft.specialFrom > 0 ? (
                                             <div className="cache-editor-selected-base">
                                                 <div>
-                                                    <span className="cache-editor-asset-badge">Active special</span>
+                                                    <span className="cache-editor-asset-badge">{itemDraft.specialCustom ? "Animation template" : "Active special"}</span>
                                                     <strong>{selectedSpecialWeapon ? selectedSpecialWeapon.name : `Weapon #${itemDraft.specialFrom}`}</strong>
                                                     <span>
                                                         Item #{itemDraft.specialFrom} · {itemDraft.specialEnergy}% energy
@@ -3849,7 +4490,7 @@ export function CustomMakers({
                                         ) : null}
                                         <div className="maker-grid-2">
                                             <label className="maker-field">
-                                                <span>Donor Weapon ID (-1 = none)</span>
+                                                <span>{itemDraft.specialCustom ? "Animation Template Weapon ID (-1 = none)" : "Donor Weapon ID (-1 = none)"}</span>
                                                 <input type="number" min={-1} value={itemDraft.specialFrom} onChange={(e) => setItemDraft((c) => ({ ...c, specialFrom: Number(e.target.value) }))} />
                                             </label>
                                             <label className="maker-field">
@@ -3881,7 +4522,11 @@ export function CustomMakers({
                                                             aria-selected={active}
                                                             className={`maker-special-row ${active ? "is-selected" : ""}`}
                                                             onClick={() => {
-                                                                setItemDraft((c) => ({ ...c, specialFrom: weapon.id, specialEnergy: weapon.energy }));
+                                                                setItemDraft((c) => ({
+                                                                    ...c,
+                                                                    specialFrom: weapon.id,
+                                                                    specialEnergy: c.specialCustom ? c.specialEnergy : weapon.energy,
+                                                                }));
                                                                 triggerSpecialPreview(weapon, false);
                                                             }}
                                                         >
@@ -3999,60 +4644,148 @@ export function CustomMakers({
                                 </div>
                             ) : null}
 
-                            {/* ============ SHARED MODEL RECOLORS TAB ============ */}
+                            {/* ============ SHARED MODEL RECOLORS & TEXTURE EFFECTS TAB ============ */}
                             {activeTab === "recolors" ? (
                                 <section className="cache-editor-recolor-panel">
                                     <div className="cache-editor-recolor-heading">
                                         <div>
-                                            <h3>Model recolors</h3>
-                                            <p>Original face colors are discovered automatically from every assigned model — including custom models loaded from <code>server/data/models/</code>. Changes update both live 3D viewports immediately.</p>
+                                            <h3>{kind === "item" ? "Colors & Texture Effects" : "Model recolors"}</h3>
+                                            <p>
+                                                {kind === "item"
+                                                    ? (isEditingRegularItem
+                                                        ? "Every face color and native texture slot on this item supports animated custom texture effects (Fire cape lava, Infernal magma, blue/void flames, icy water, runic shimmer, and more). Changes animate live in both 3D viewports and apply live in-game when saved."
+                                                        : "Original face colors and textures are discovered automatically from every assigned model — including custom models from server/data/models/. Each color slot supports both solid recoloring and animated Fire-cape-style texture effects.")
+                                                    : "Original face colors are discovered automatically from every assigned model — including custom models loaded from server/data/models/. Changes update both live 3D viewports immediately."}
+                                            </p>
                                         </div>
-                                        <button
-                                            type="button"
-                                            className="cache-editor-secondary-button"
-                                            onClick={() => setRecolors([...recolorPairs.map((p) => p.from), 0], [...recolorPairs.map((p) => p.to), 0])}
-                                        >
-                                            + Add color pair
-                                        </button>
+                                        <div className="maker-texfx-header-actions">
+                                            {kind === "item" && activeTextureEffectCount > 0 ? (
+                                                <>
+                                                    <span className="maker-texfx-budget" title="Native cache textures use 0 custom atlas slots; procedural or customized effects share up to 32 atlas slots.">
+                                                        {activeTextureEffectCount} effect{activeTextureEffectCount === 1 ? "" : "s"} · {itemDynamicAtlasSlotCount} dynamic slot{itemDynamicAtlasSlotCount === 1 ? "" : "s"}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        className="cache-editor-secondary-button"
+                                                        onClick={() => setItemDraft((current) => ({ ...current, textureEffects: [] }))}
+                                                    >
+                                                        Clear effects
+                                                    </button>
+                                                </>
+                                            ) : null}
+                                            {!isEditingRegularItem ? (
+                                                <button
+                                                    type="button"
+                                                    className="cache-editor-secondary-button"
+                                                    onClick={() => setRecolors([...recolorPairs.map((p) => p.from), 0], [...recolorPairs.map((p) => p.to), 0])}
+                                                >
+                                                    + Add color pair
+                                                </button>
+                                            ) : null}
+                                        </div>
                                     </div>
+
+                                    {kind === "item" && itemNativeTextureSlots.length > 0 ? (
+                                        <div className="maker-texfx-native-group">
+                                            <div className="maker-texfx-group-title">
+                                                <strong>Native Texture Slots</strong>
+                                                <span className="cache-editor-help">Faces on this item that already carry an OSRS texture (e.g. Fire cape #40). Override with a custom effect or another texture.</span>
+                                            </div>
+                                            <div className="cache-editor-recolor-list">
+                                                {itemNativeTextureSlots.map((texId) => {
+                                                    const knownTex = POPULAR_CACHE_TEXTURES.find((t) => t.id === texId);
+                                                    const slotEffect = getSlotTextureEffect("texture", texId);
+                                                    const slotLabel = `Texture #${texId}`;
+                                                    return (
+                                                        <div className="maker-color-slot-card" key={`tex-${texId}`}>
+                                                            <div className="maker-texfx-native-slot-header">
+                                                                <TextureEffectSwatch client={client} cacheTextureId={texId} size={32} />
+                                                                <div>
+                                                                    <strong>{knownTex ? `${knownTex.label} (#${texId})` : `Native Texture #${texId}`}</strong>
+                                                                    <span className="cache-editor-help">Original textured faces on this item</span>
+                                                                </div>
+                                                            </div>
+                                                            <SlotTextureEffectControls
+                                                                client={client}
+                                                                target="texture"
+                                                                slot={texId}
+                                                                effect={slotEffect}
+                                                                slotLabel={slotLabel}
+                                                                onChange={(next) => setSlotTextureEffect("texture", texId, next)}
+                                                            />
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    ) : null}
+
                                     {recolorPairs.length === 0 ? (
                                         <div className="cache-editor-recolor-empty">
                                             {allColorScanIds.length === 0 ? "Assign at least one model to list its face colors automatically, or add a pair manually." : "No face colors found yet."}
                                         </div>
                                     ) : null}
                                     <div className="cache-editor-recolor-list">
-                                        {recolorPairs.map((pair, index) => (
-                                            <div className="cache-editor-recolor-row" key={index}>
-                                                <div className="cache-editor-recolor-color-field">
-                                                    <label htmlFor={`maker-recolor-from-${index}`}>Original {index + 1}</label>
-                                                    <div className="cache-editor-recolor-value-control">
-                                                        <span className="cache-editor-recolor-swatch" style={{ backgroundColor: packedHslToHex(pair.from) }} aria-hidden="true" />
-                                                        <input id={`maker-recolor-from-${index}`} type="number" min={0} max={65535} value={pair.from} readOnly={pair.isModelColor} onChange={(e) => updateRecolorPair(index, "from", Number(e.target.value))} />
-                                                    </div>
-                                                </div>
-                                                <span className="cache-editor-recolor-arrow" aria-hidden="true">→</span>
-                                                <div className="cache-editor-recolor-color-field">
-                                                    <label htmlFor={`maker-recolor-to-${index}`}>Replace {index + 1}</label>
-                                                    <div className="cache-editor-recolor-value-control">
-                                                        <input className="cache-editor-recolor-picker" type="color" value={packedHslToHex(pair.to)} onChange={(e) => updateRecolorPair(index, "to", hexToPackedHsl(e.target.value))} />
-                                                        <input id={`maker-recolor-to-${index}`} type="number" min={0} max={65535} value={pair.to} onChange={(e) => updateRecolorPair(index, "to", Number(e.target.value))} />
-                                                    </div>
-                                                </div>
-                                                {pair.isModelColor ? <span aria-hidden="true" /> : (
-                                                    <button
-                                                        type="button"
-                                                        className="cache-editor-recolor-remove"
-                                                        title="Remove pair"
-                                                        onClick={() => setRecolors(
-                                                            recolorPairs.map((p) => p.from).filter((_, i) => i !== index),
-                                                            recolorPairs.map((p) => p.to).filter((_, i) => i !== index),
+                                        {recolorPairs.map((pair, index) => {
+                                            const slotEffect = kind === "item" ? getSlotTextureEffect("color", pair.from) : null;
+                                            return (
+                                                <div className={`maker-color-slot-card ${slotEffect ? "has-texfx" : ""}`} key={`${pair.from}-${index}`}>
+                                                    <div className="cache-editor-recolor-row">
+                                                        <div className="cache-editor-recolor-color-field">
+                                                            <label htmlFor={`maker-recolor-from-${index}`}>Original {index + 1}</label>
+                                                            <div className="cache-editor-recolor-value-control">
+                                                                <span className="cache-editor-recolor-swatch" style={{ backgroundColor: packedHslToHex(isEditingRegularItem ? pair.to : pair.from) }} aria-hidden="true" />
+                                                                <input id={`maker-recolor-from-${index}`} type="number" min={0} max={65535} value={pair.from} readOnly={pair.isModelColor || isEditingRegularItem} onChange={(e) => updateRecolorPair(index, "from", Number(e.target.value))} />
+                                                            </div>
+                                                        </div>
+                                                        {!isEditingRegularItem ? (
+                                                            <>
+                                                                <span className="cache-editor-recolor-arrow" aria-hidden="true">→</span>
+                                                                <div className="cache-editor-recolor-color-field">
+                                                                    <label htmlFor={`maker-recolor-to-${index}`}>Replace {index + 1}{slotEffect ? " (use Texture color below)" : ""}</label>
+                                                                    <div className="cache-editor-recolor-value-control">
+                                                                        <input className="cache-editor-recolor-picker" type="color" value={packedHslToHex(pair.to)} onChange={(e) => updateRecolorPair(index, "to", hexToPackedHsl(e.target.value))} />
+                                                                        <input id={`maker-recolor-to-${index}`} type="number" min={0} max={65535} value={pair.to} onChange={(e) => updateRecolorPair(index, "to", Number(e.target.value))} />
+                                                                    </div>
+                                                                </div>
+                                                                {pair.isModelColor ? <span aria-hidden="true" /> : (
+                                                                    <button
+                                                                        type="button"
+                                                                        className="cache-editor-recolor-remove"
+                                                                        title="Remove pair"
+                                                                        onClick={() => {
+                                                                            setRecolors(
+                                                                                recolorPairs.map((p) => p.from).filter((_, i) => i !== index),
+                                                                                recolorPairs.map((p) => p.to).filter((_, i) => i !== index),
+                                                                            );
+                                                                            if (kind === "item") setSlotTextureEffect("color", pair.from, null);
+                                                                        }}
+                                                                    >
+                                                                        ×
+                                                                    </button>
+                                                                )}
+                                                            </>
+                                                        ) : (
+                                                            <div className="maker-regular-slot-note">
+                                                                <span className="cache-editor-help">Color slot #{index + 1} (HSL {pair.from})</span>
+                                                            </div>
                                                         )}
-                                                    >
-                                                        ×
-                                                    </button>
-                                                )}
-                                            </div>
-                                        ))}
+                                                    </div>
+                                                    {kind === "item" ? (
+                                                        <SlotTextureEffectControls
+                                                            client={client}
+                                                            target="color"
+                                                            slot={pair.from}
+                                                            effect={slotEffect}
+                                                            slotLabel={`color slot ${index + 1} (HSL ${pair.from})`}
+                                                            onChange={(next) => setSlotTextureEffect("color", pair.from, next)}
+                                                            onApplyToAll={applyTextureEffectToAllColorSlots}
+                                                            canApplyToAll={recolorPairs.length > 1}
+                                                        />
+                                                    ) : null}
+                                                </div>
+                                            );
+                                        })}
                                     </div>
                                 </section>
                             ) : null}
@@ -4117,6 +4850,16 @@ export function CustomMakers({
                     clientReady={clientReady}
                     modelCache={modelCache}
                     onPick={pickerTarget.apply}
+                    onPickPair={kind === "item" ? (pair) => {
+                        setItemDraft((c) => ({
+                            ...c,
+                            model: pair.drop,
+                            maleModel: pair.equip,
+                            femaleModel: pair.equip,
+                        }));
+                        setCustomIconRevision((rev) => rev + 1);
+                        setStatus(`Uploaded and applied ${formatModelSlotRef(pair.drop)} (drop) + ${formatModelSlotRef(pair.equip)} (worn).`);
+                    } : undefined}
                     onClose={() => setPickerTarget(null)}
                     onAssetUploaded={onSaved}
                 />

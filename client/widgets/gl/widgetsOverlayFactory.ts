@@ -8,6 +8,8 @@ import type { LocModelLoader } from "../../rs/config/loctype/LocModelLoader";
 import type { NpcModelLoader } from "../../rs/config/npctype/NpcModelLoader";
 import { ChatheadFactory } from "../../render/ChatheadFactory";
 import { PlayerChatheadFactory } from "../../render/PlayerChatheadFactory";
+import { buildPlayerAppearanceFromConfig } from "../../custom/npcs/CustomNpcAppearance";
+import { CustomNpcAppearanceRegistry } from "../../custom/npcs/CustomNpcAppearanceRegistry";
 import { customChatheadWidgetParams } from "../../custom/npcs/CustomNpcChathead";
 import { CustomNpcChatheadRegistry } from "../../custom/npcs/CustomNpcChatheadRegistry";
 import { WIDGET_MODEL_TYPE_LOC, WIDGET_MODEL_TYPE_NPC, widgetLocModel } from "../../render/render/init/widgetLocModel";
@@ -448,6 +450,30 @@ export function createWidgetsOverlay(host: WidgetsOverlayHost): WidgetsOverlay {
                                                     return host.model2DRenderer.renderModelInstanceToCanvasExtents(
                                                         builtCustom.model,
                                                         customChatheadWidgetParams(builtCustom.bounds, customChathead, params),
+                                                    );
+                                                }
+                                            }
+                                            const customAppearance =
+                                                (npcType ? CustomNpcAppearanceRegistry.get(npcType.id) : undefined) ??
+                                                CustomNpcAppearanceRegistry.get(npcTypeId);
+                                            if (customAppearance && host.osrsClient.idkTypeLoader) {
+                                                if (!host.playerChatheadFactory) {
+                                                    host.playerChatheadFactory = new PlayerChatheadFactory(
+                                                        host.osrsClient.modelLoader,
+                                                        host.osrsClient.textureLoader,
+                                                        host.osrsClient.idkTypeLoader,
+                                                        host.osrsClient.objTypeLoader,
+                                                    );
+                                                }
+                                                const appearance = buildPlayerAppearanceFromConfig(
+                                                    customAppearance,
+                                                    host.osrsClient.idkTypeLoader,
+                                                );
+                                                const playerHead = host.playerChatheadFactory.get(appearance);
+                                                if (playerHead) {
+                                                    return host.model2DRenderer.renderModelInstanceToCanvasExtents(
+                                                        playerHead,
+                                                        portrait ? fitPortraitParams(playerHead, params) : params,
                                                     );
                                                 }
                                             }

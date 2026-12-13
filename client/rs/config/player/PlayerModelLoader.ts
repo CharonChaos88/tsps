@@ -1,4 +1,5 @@
 import { Model } from "../../model/Model";
+import { CustomItemTextureRegistry } from "../../../custom/items/CustomItemTextureRegistry";
 import { GearVisualRegistry } from "../../../custom/items/GearVisualRegistry";
 import { ModelData } from "../../model/ModelData";
 import { ModelLoader } from "../../model/ModelLoader";
@@ -161,6 +162,9 @@ export class PlayerModelLoader {
                 for (const id of ids) {
                     const md = this.modelLoader.getModel(id);
                     if (!md) continue;
+                    const hasTexFx = CustomItemTextureRegistry.has(obj.id);
+                    const origColors = hasTexFx ? new Uint16Array(md.faceColors) : undefined;
+                    const origTextures = hasTexFx ? (md.faceTextures ? new Int16Array(md.faceTextures) : null) : undefined;
                     if (obj.resizeX !== 128 || obj.resizeY !== 128 || obj.resizeZ !== 128) {
                         md.resize(obj.resizeX, obj.resizeY, obj.resizeZ);
                     }
@@ -175,6 +179,9 @@ export class PlayerModelLoader {
                             const override=appearance.colorTextureOverrides[extraCompositionSlots?.[objIndex] ?? -1];
                             md.retexture(obj.retextureFrom[r], override?.textures?.[r] ?? obj.retextureTo[r]);
                         }
+                    }
+                    if (hasTexFx) {
+                        CustomItemTextureRegistry.applyToModelData(obj.id, md, origColors, origTextures);
                     }
                     // Apply wearable offsets (male assumed for default appearance)
                     try {

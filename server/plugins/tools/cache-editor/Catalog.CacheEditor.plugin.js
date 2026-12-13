@@ -151,10 +151,61 @@ function describeGameplay(core, kind, id) {
   throw new Error(`Gameplay metadata is only available for item and npc, not "${kind}"`);
 }
 
+/** Official OSRS Makeover style enums (Makeover.plugin.js / docs/makeover.md). */
+const MAKEOVER_CATEGORY_ENUMS = [
+  { key: "hair", label: "Hair", part: 0, enumId: 496 },
+  { key: "facialHair", label: "Facial Hair", part: 1, enumId: 2630 },
+  { key: "torso", label: "Top", part: 2, enumId: 5495 },
+  { key: "arms", label: "Sleeves", part: 3, enumId: 5496 },
+  { key: "hands", label: "Wristwear", part: 4, enumId: 5499 },
+  { key: "legs", label: "Legs", part: 5, enumId: 5497 },
+  { key: "shoes", label: "Shoes", part: 6, enumId: 5498 },
+];
+
+function prettifyDbRowName(rawName, fallback) {
+  if (typeof rawName !== "string" || !rawName.trim()) return fallback;
+  const cleaned = rawName
+    .replace(/^(hair|facial_hair|beard|torso|top|sleeve|arm|legging|leg|shoe|hand|wristwear|makeover)_?/i, "")
+    .replace(/_/g, " ")
+    .trim();
+  if (!cleaned) return fallback;
+  return cleaned.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+/** Reads every Makeover Mage / Hairdresser / Thessalia / Yrsa named style from the cache DB tables. */
+function describeMakeoverStyles(core) {
+  const cache = core?.CacheDefinitions;
+  const categories = {};
+  for (const spec of MAKEOVER_CATEGORY_ENUMS) {
+    const styles = [];
+    const rows = cache?.getEnumValues?.(spec.enumId);
+    if (rows && typeof rows.size === "number") {
+      for (let index = 0; index < rows.size; index++) {
+        const rowId = Number(rows.get(index));
+        const row = cache.getDbRow?.(rowId);
+        if (!row) continue;
+        const nameCol = cache.getDbColumn?.(row.tableId, "name");
+        const colA = cache.getDbColumn?.(row.tableId, "player_kit_id_type_a");
+        const colB = cache.getDbColumn?.(row.tableId, "player_kit_id_type_b");
+        const kitA = colA !== null && colA !== undefined ? row.int(colA, -1) : -1;
+        const kitB = colB !== null && colB !== undefined ? row.int(colB, -1) : -1;
+        const rawName = nameCol !== null && nameCol !== undefined ? row.string(nameCol) : "";
+        const name = rawName && rawName.trim()
+          ? rawName.trim()
+          : prettifyDbRowName(cache.getDbRowName?.(rowId), `${spec.label} #${index + 1}`);
+        styles.push({ index, name, kitA, kitB });
+      }
+    }
+    categories[spec.key] = styles;
+  }
+  return { categories };
+}
+
 function listSpecialWeapons(core, queryText = "") {
   const specials = core.CombatSpecial?.all?.() ?? [];
   const byId = new Map();
   for (const special of specials) {
+    if (special?.getMetadata?.()?.customSpecial === true) continue;
     const specialId = String(special?.getId?.() ?? "");
     const ids = Array.isArray(special?.getIdentifiers?.()) ? special.getIdentifiers() : [];
     for (const rawId of ids) {
@@ -250,6 +301,37 @@ function register(api) {
   api.onCustomEvent?.("cache-editor:npc-gameplay-saved", broadcastChatheads);
   api.onCustomEvent?.("cache-editor:custom-npcs-saved", broadcastChatheads);
 
+  const pushNpcAppearancesToPlayer = (player, includeEmpty = false) => {
+    if (!player?.getSession?.()) return;
+    const rows = CustomFiles.allNpcAppearances(root);
+    if (!includeEmpty && rows.length === 0) return;
+    player.getPacketSender().sendContentData("server", [{ key: "customNpcAppearances", rows }]);
+  };
+  const broadcastNpcAppearances = () => {
+    const players = core.World?.getPlayers?.();
+    if (!players) return;
+    for (const player of players) {
+      if (player) pushNpcAppearancesToPlayer(player, true);
+    }
+  };
+  api.onCustomEvent?.("cache-editor:custom-npcs-saved", broadcastNpcAppearances);
+
+  const pushItemTexturesToPlayer = (player, includeEmpty = false) => {
+    if (!player?.getSession?.()) return;
+    const rows = CustomFiles.allItemTextureEffects(root);
+    if (!includeEmpty && rows.length === 0) return;
+    player.getPacketSender().sendContentData("server", [{ key: "customItemTextures", rows }]);
+  };
+  const broadcastItemTextures = () => {
+    const players = core.World?.getPlayers?.();
+    if (!players) return;
+    for (const player of players) {
+      if (player) pushItemTexturesToPlayer(player, true);
+    }
+  };
+  api.onCustomEvent?.("cache-editor:item-gameplay-saved", broadcastItemTextures);
+  api.onCustomEvent?.("cache-editor:custom-items-saved", broadcastItemTextures);
+
   // Every login replaces the client overlay, including an empty world.
   api.onPlayerLogin(({ player }) => {
     if (!player.getSession()) return;
@@ -258,8 +340,46 @@ function register(api) {
       sender.sendContentData("server", [dataset]);
     }
     pushChatheadsToPlayer(player);
+    pushNpcAppearancesToPlayer(player);
+    pushItemTexturesToPlayer(player);
   });
   api.registerContentEndpoint("cache-kinds", () => ({ kinds: inspect.kinds(core) }));
+  // Every custom definition (plugin-registered, custom-definitions.json, and custom-npcs.json —
+  // including newly saved rows before restart), so standalone editors like the Map Editor see
+  // custom NPCs and geared NPCs without logging in or restarting the server.
+  api.registerContentEndpoint("cache-custom-definitions", () => {
+    const merged = new Map();
+    let docRows = null;
+    try {
+      docRows = Document.read(root).rows ?? [];
+    } catch { /* keep startup rows if custom-definitions.json is temporarily unreadable */ }
+    let npcRows = null;
+    try {
+      npcRows = CustomFiles.readNpcs(root).map((entry) => ({
+        kind: "npc",
+        id: entry.id,
+        baseId: entry.baseNpcId ?? null,
+        fields: entry.npcType ?? {},
+      }));
+    } catch { /* keep startup rows if custom-npcs.json is temporarily unreadable */ }
+    for (const row of core.CacheDefinitions.getCustomDefinitions?.() ?? []) {
+      const owner = core.CacheDefinitions.getCustomDefinitionOwner?.(row.kind, row.id);
+      if (docRows !== null && owner === Document.SOURCE) continue;
+      if (npcRows !== null && owner === CustomFiles.CUSTOM_NPCS_SOURCE) continue;
+      merged.set(`${row.kind}:${row.id}`, row);
+    }
+    for (const row of docRows ?? []) {
+      if (!row || !row.kind || !Number.isInteger(row.id)) continue;
+      merged.set(`${row.kind}:${row.id}`, row);
+    }
+    for (const row of npcRows ?? []) {
+      if (!row || !Number.isInteger(row.id)) continue;
+      merged.set(`npc:${row.id}`, row);
+    }
+    const rows = [...merged.values()].sort((left, right) =>
+      String(left.kind).localeCompare(String(right.kind)) || left.id - right.id);
+    return { rows };
+  });
   // Every custom model (custom items' and the model assets, including newly uploaded ones before
   // restart), as players get them at login: the editor page never logs in, and its previews draw them.
   api.registerContentEndpoint("cache-custom-models", () => {
@@ -272,6 +392,8 @@ function register(api) {
     return { rows: [...merged.values()] };
   });
   api.registerContentEndpoint("custom-npcs", () => CustomFiles.readNpcs(root));
+  api.registerContentEndpoint("custom-npc-appearances", () => ({ rows: CustomFiles.allNpcAppearances(root) }));
+  api.registerContentEndpoint("custom-item-textures", () => ({ rows: CustomFiles.allItemTextureEffects(root) }));
   api.registerContentEndpoint("cache-shops", (query) => {
     const scope = query.get("scope");
     return ShopsStore.snapshotShops(root, scope === "custom" || scope === "regular" ? scope : null);
@@ -295,6 +417,7 @@ function register(api) {
     return DropsStore.snapshotIndex(core, root);
   });
   api.registerContentEndpoint("cache-gameplay", (query) => describeGameplay(core, need(query, "kind"), number(query, "id")));
+  api.registerContentEndpoint("cache-makeover-styles", () => describeMakeoverStyles(core));
   api.registerContentEndpoint("cache-special-weapons", (query) => listSpecialWeapons(core, query.get("q") ?? ""));
   api.registerContentEndpoint("cache-inspect", (query) => inspect.describe(core, {
     kind: need(query, "kind"),

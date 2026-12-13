@@ -1,4 +1,5 @@
 import type { CustomItemDefinition, RegisteredCustomItem } from "./CustomItemTypes";
+import { CustomItemTextureRegistry } from "./CustomItemTextureRegistry";
 import { GearVisualRegistry } from "./GearVisualRegistry";
 
 /**
@@ -29,6 +30,9 @@ class CustomItemRegistryImpl {
             throw new Error("Invalid custom item animation policy");
         }
         GearVisualRegistry.register(definition.id,definition.visuals);
+        if (definition.textureEffects !== undefined) {
+            CustomItemTextureRegistry.set(definition.id, definition.textureEffects);
+        }
         if (this.items.has(definition.id)) {
             console.warn(
                 `[CustomItemRegistry] Overwriting existing custom item ${definition.id} (${definition.objType.name})`,

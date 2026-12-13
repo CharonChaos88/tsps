@@ -7,6 +7,7 @@ import {
     assetBytesPath, assetsPath, base64ToInt8Array, inspectPath, libraryModelPath, libraryPath, searchPath,
 } from "./CacheEditorModel";
 import { createPreviewRenderer, type ExtraModelBytes, type PreviewRenderer } from "./CacheEditorPreview";
+import { ItemModelPairUploader } from "./ItemModelPairUploader";
 import type { ModelSlotRef } from "./MakerModel";
 
 export type ModelBytesCache = {
@@ -26,6 +27,7 @@ type PickerProps = {
     clientReady: boolean;
     modelCache: ModelBytesCache;
     onPick: (ref: ModelSlotRef) => void;
+    onPickPair?: (pair: { drop: ModelSlotRef; equip: ModelSlotRef }) => void;
     onClose: () => void;
     onAssetUploaded?: () => void;
 };
@@ -38,7 +40,7 @@ const readBase64 = (file: File) => new Promise<string>((resolve, reject) => {
 });
 
 export function AssetModelPicker({
-    title, authoring, client, clientReady, modelCache, onPick, onClose, onAssetUploaded,
+    title, authoring, client, clientReady, modelCache, onPick, onPickPair, onClose, onAssetUploaded,
 }: PickerProps) {
     const [source, setSource] = useState<PickerSource>("library");
     const [libraryEntries, setLibraryEntries] = useState<LibraryEntry[]>([]);
@@ -55,6 +57,7 @@ export function AssetModelPicker({
     const [previewStatus, setPreviewStatus] = useState<string | null>(null);
     const [view, setView] = useState({ yaw: 0, pitch: 0, zoom: 1 });
     const [uploading, setUploading] = useState(false);
+    const [showPairUpload, setShowPairUpload] = useState(false);
 
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const rendererRef = useRef<PreviewRenderer | null>(null);
@@ -327,6 +330,9 @@ export function AssetModelPicker({
                             />
                             {source === "uploaded" ? (
                                 <>
+                                    <button type="button" className="cache-editor-secondary-button" disabled={uploading || !authoring} onClick={() => setShowPairUpload((open) => !open)}>
+                                        {showPairUpload ? "Hide pair upload" : "+ Upload drop + equip"}
+                                    </button>
                                     <button type="button" className="cache-editor-secondary-button" disabled={uploading || !authoring} onClick={() => fileRef.current?.click()}>
                                         {uploading ? "Uploading…" : "+ Upload .dat"}
                                     </button>
@@ -340,6 +346,28 @@ export function AssetModelPicker({
                                 </>
                             ) : null}
                         </div>
+
+                        {source === "uploaded" && showPairUpload ? (
+                            <ItemModelPairUploader
+                                authoring={authoring}
+                                modelCache={modelCache}
+                                compact
+                                actionLabel={onPickPair ? "Upload & apply drop + equip" : "Upload drop.dat + equip.dat"}
+                                onCancel={() => setShowPairUpload(false)}
+                                onUploaded={(pair) => {
+                                    setShowPairUpload(false);
+                                    void loadAssets(0);
+                                    void loadLibrary();
+                                    onAssetUploaded?.();
+                                    if (onPickPair) {
+                                        onPickPair({ drop: pair.dropRef, equip: pair.equipRef });
+                                        onClose();
+                                    } else {
+                                        void previewRef(pair.dropRef);
+                                    }
+                                }}
+                            />
+                        ) : null}
 
                         {source === "cache" ? (
                             <div className="maker-picker-cache-tools">

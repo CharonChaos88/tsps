@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { CustomDefinitionLoader, getCustomDefinitions } from "../custom/definitions/CustomDefinitionStore";
 import { CustomModelRegistry } from "../custom/items/CustomModelRegistry";
+import { CustomNpcAppearanceRegistry } from "../custom/npcs/CustomNpcAppearanceRegistry";
+import { npcTypeHasModel } from "../rs/config/npctype/NpcType";
 import { IndexModelLoader } from "../rs/model/ModelLoader";
 import { EditModePlugin } from "../game/plugins/editmode/EditModePlugin";
+import { EditorPalette } from "../game/plugins/editmode/EditorPalette";
 import { searchEditorCache } from "../game/plugins/editmode/install";
-import { applyEditorCustomContent, connectEditorCustomContent, EDITOR_CUSTOM_CONTENT_MESSAGE, EDITOR_CUSTOM_CONTENT_REQUEST } from "../game/plugins/editmode/EditorCustomContent";
+import { applyEditorCustomContent, connectEditorCustomContent, EDITOR_CUSTOM_CONTENT_MESSAGE, EDITOR_CUSTOM_CONTENT_REQUEST, loadServerEditorCustomContent } from "../game/plugins/editmode/EditorCustomContent";
 import { handleInboundUi } from "../network/serverConnection/handlers/inboundUi";
 
 async function main() {
@@ -17,8 +20,16 @@ async function main() {
     const requests: unknown[] = [];
     host.postMessage = (message, origin) => { assert.equal(origin, "https://rsps.app"); requests.push(message); };
     const bytes = new Uint8Array([0,0,0,1,64,65,65,0,1, 0,3,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,3]);
-    const base = { id: 1, name: "Cache goblin", modelIds: [1], actions: ["Talk-to"] };
-    const types = new CustomDefinitionLoader<any>({ getCount: () => 2, clearCache() {}, load: id => id === 1 ? base : { id, name: "null" } }, "npc");
+    class MockNpcType {
+        id: number;
+        name = "null";
+        modelIds: number[] = [];
+        actions: (string | null)[] = [];
+        constructor(id: number) { this.id = id; }
+        post() {}
+    }
+    const base = Object.assign(new MockNpcType(1), { name: "Cache goblin", modelIds: [1], actions: ["Talk-to"] });
+    const types = new CustomDefinitionLoader<any>({ getCount: () => 2, clearCache() {}, load: id => id === 1 ? base : new MockNpcType(id) }, "npc");
     const workerPayloads: any[] = [];
     let renders = 0;
     const client: any = { npcTypeLoader: types, renderer: { invalidateDefinitionCaches: () => renders++ },
@@ -106,6 +117,99 @@ async function main() {
     await pending;
     assert.deepEqual(await searchEditorCache("npc", types, "keeper"), [], "a stale index cannot restore deleted custom choices");
     assert.equal(CustomModelRegistry.get(1000001), undefined, "the next world's empty snapshot removes old models");
+
+    // Standalone / local Map Editor fetches custom NPCs & player-geared NPCs from server endpoints.
+    const serverWorkerPayloads: any[] = [];
+    const serverClient: any = {
+        npcTypeLoader: types,
+        renderer: { invalidateDefinitionCaches: () => renders++ },
+        workerPool: {
+            runAll: (send: any) =>
+                Promise.all([send({ setCustomContent: async (payload: any) => serverWorkerPayloads.push(payload) })]),
+        },
+    };
+    const gearedRow = {
+        kind: "npc",
+        id: 50000,
+        baseId: null,
+        fields: { name: "Skyhill88", modelIds: [], actions: ["Talk", "Trade", null, null, null] },
+    };
+    const customModelNpcRow = {
+        kind: "npc",
+        id: 50005,
+        baseId: 1,
+        fields: { name: "Cache goblin boss", modelIds: [1000001] },
+    };
+    const gearedAppearance = {
+        npcId: 50000,
+        gender: "male",
+        pronouns: 0,
+        kits: [5, 13, 18, 28, 34, 38, 42],
+        colors: [8, 3, 4, 5, 1],
+        equipment: { weapon: 4151 },
+    };
+    const serverResponses: Record<string, unknown> = {
+        "/api/cache-custom-definitions": { rows: [gearedRow, customModelNpcRow] },
+        "/api/cache-custom-models": { rows: [{ id: 1000001, data: Buffer.from(bytes).toString("base64") }] },
+        "/api/custom-npc-appearances": { rows: [gearedAppearance] },
+        "/api/custom-items": [],
+        "/api/custom-item-textures": { rows: [] },
+        "/api/custom-animations-data": { rows: [] },
+    };
+    const loadedServer = await loadServerEditorCustomContent(serverClient, {
+        fetcher: async (path) => {
+            if (!(path in serverResponses)) throw new Error(`404 ${path}`);
+            return serverResponses[path];
+        },
+    });
+    assert.equal(loadedServer, true, "initial server custom content load applies custom & geared NPCs");
+    assert.equal(
+        await loadServerEditorCustomContent(serverClient, {
+            fetcher: async (path) => serverResponses[path],
+        }),
+        false,
+        "unchanged server snapshot is a no-op on subsequent refreshes",
+    );
+    assert.equal(CustomNpcAppearanceRegistry.has(50000), true, "geared NPC appearance is registered");
+    assert.equal(npcTypeHasModel(types.load(50000)), true, "geared NPC with empty modelIds counts as renderable");
+    assert.deepEqual(
+        (await searchEditorCache("npc", types, "skyhill")).map((row) => row.id),
+        [50000],
+        "geared NPC is searchable by name in the Map Editor",
+    );
+    assert.deepEqual(
+        (await searchEditorCache("npc", types, "50000")).map((row) => row.id),
+        [50000],
+        "geared NPC is searchable by ID in the Map Editor",
+    );
+    assert.deepEqual(
+        (await searchEditorCache("npc", types, "goblin")).map((row) => row.id),
+        [50005, 1],
+        "custom NPCs rank ahead of stock NPCs when searching shared names",
+    );
+    assert.ok(
+        serverWorkerPayloads[0].datasets.some((ds: any) => ds.key === "customNpcAppearances" && ds.rows.length === 1),
+        "geared NPC appearances are synced to render workers",
+    );
+
+    const palette = new EditorPalette({
+        onModeChange() {},
+        onQueryChange() {},
+        onPick() {},
+        onInspect() {},
+        onClose() {},
+    });
+    palette.setMode("npc");
+    palette.renderResults([], false);
+    const paletteText = document.body.textContent ?? "";
+    assert.ok(paletteText.includes("Custom NPCs"), "empty NPC palette lists custom NPCs automatically");
+    assert.ok(paletteText.includes("50000 · Skyhill88"), "geared NPC appears in empty NPC palette");
+    assert.ok(paletteText.includes("Geared"), "geared NPC shows Geared badge");
+    assert.ok(paletteText.includes("50005 · Cache goblin boss"), "custom NPC appears in empty NPC palette");
+    palette.remove();
+
+    CustomNpcAppearanceRegistry.clear();
+    await applyEditorCustomContent(client, { ...content, definitions: [], models: [] });
 
     const interval = window.setInterval, clear = window.clearInterval;
     let retry!: () => void;

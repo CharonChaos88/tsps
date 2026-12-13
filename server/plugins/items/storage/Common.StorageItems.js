@@ -247,12 +247,15 @@ function emptyToInventory(player, family) {
 }
 
 /** Moves the contents into the bank; returns the amount moved. */
-function emptyToBank(player, family) {
+function emptyToBank(player, family, { filter, bulk = false } = {}) {
   const { Bank } = core;
   let moved = 0;
   for (const entry of contents(player, family)) {
-    const tab = player.getBank(Bank.getTabForItem(player, entry.id));
+    if (filter && !filter(entry.id)) continue;
+    if (bulk && entry.id >= core.CacheDefinitions.getCounts().items) continue;
     const item = new core.Item(entry.id, entry.amount);
+    if (bulk && api.emitCanBankItem(player, item, { quiet: true }) === false) continue;
+    const tab = player.getBank(Bank.getTabForItem(player, entry.id));
     const accepted = tab.getAddableAmount(item);
     if (accepted <= 0) continue;
     const taken = take(player, family, entry.id, accepted);
@@ -260,7 +263,7 @@ function emptyToBank(player, family) {
     tab.add(item.setAmount(taken), false);
     moved += taken;
   }
-  refreshBank(player);
+  if (!bulk || moved > 0) refreshBank(player);
   return moved;
 }
 

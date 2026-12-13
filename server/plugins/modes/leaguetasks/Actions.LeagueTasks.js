@@ -127,6 +127,8 @@
 const Common = require("./Common.LeagueTasks");
 const Complete = require("./Complete.LeagueTasks");
 
+const CATSPEAK = ["Catspeak amulet", "Catspeak amulet(e)"];
+
 /** Progress toward open counted tasks: task id -> count. */
 const PROGRESS_ATTRIBUTE = "league:task-progress";
 /** The items worn over time toward open `equip-each` / `equip-count` tasks: task id -> { unit index: 1 }. */
@@ -237,6 +239,14 @@ function inArea(player, type, task, location) {
   return query.area === task.trigger.area;
 }
 
+/** `catspeak: true`: a catspeak amulet worn, or Dragon Slayer II's lasting cat speech. */
+function understandsCats(player) {
+  if (CATSPEAK.some((unit) => wornUnit(wornIndexOf(player), unit))) return true;
+  const ability = { player, understands: false };
+  Common.api.emitCustomEvent("catspeak:can-understand", ability);
+  return ability.understands;
+}
+
 /**
  * A trigger's own conditions on the player as the deed happens:
  * - `wearing: [items]` (or `{ items }`): one of the items worn (by name), "Cook something with an apron
@@ -254,6 +264,7 @@ function conditionsMet(player, task) {
   const { wearingAll } = task.trigger;
   if (wearingAll && !wearingAll.every((unit) => wornUnit(wornIndexOf(player), unit))) return false;
   if (near && !isNear(player, near)) return false;
+  if (task.trigger.catspeak && !understandsCats(player)) return false;
   // `outside { rects, z? }`: not inside those boxes (a server area restated: "outside of the Mage Arena").
   const boxed = (box) => {
     const at = player.getLocation?.();
@@ -380,7 +391,7 @@ function checkWorn(player) {
   const done = new Set(Common.completedIds(player));
   let store = null;
   for (const task of tasks) {
-    if (done.has(task.id) || !inArea(player, type, task)) continue;
+    if (done.has(task.id) || !inArea(player, type, task) || !conditionsMet(player, task)) continue;
     const { kind, items, sets, count } = task.trigger;
     if (kind === "prayer-bonus") {
       // "Equip enough items to reach a Prayer bonus of 15": the worn items' prayer bonus, as the
@@ -828,9 +839,9 @@ function onEvent(kind) {
     const type = player ? Common.leagueOf(player) : null;
     if (type === null) return;
     const accepts = EVENT_KINDS.get(kind);
-    // Woodcutting supplies the actual tree tile, which can lie across a place boundary
-    // from the adjacent player. Other event kinds retain their existing player-location rule.
-    countTasks(player, type, (indexOf(type).events.get(kind) ?? []).filter((task) => accepts(task.trigger, event)), 1, kind === "chop-logs" ? event.location : undefined);
+    // A tree or station can lie across a place boundary from the adjacent player.
+    const location = kind === "chop-logs" ? event.location : event.stationLocation;
+    countTasks(player, type, (indexOf(type).events.get(kind) ?? []).filter((task) => accepts(task.trigger, event)), 1, location);
   };
 }
 
